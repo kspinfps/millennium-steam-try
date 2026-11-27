@@ -1,0 +1,20 @@
+{
+  "name": "millennium-steam-try",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "./node_modules/.bin/starlight watch",
+    "build": "./node_modules/.bin/starlight pack",
+    "build:release": "bun -e \"import { mkdirSync } from 'node:fs'; mkdirSync('dist', { recursive: true });\" && ./node_modules/.bin/starlight pack -o dist --release",
+    "prepare": "./node_modules/.bin/starlight lsp",
+    "typecheck": "tsc --noEmit -p frontend/tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@steambrew/starlight": "^1.1.7",
+    "@types/react": "19.1.1",
+    "@types/react-dom": "19.1.1",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.8.3"
+  }
+}

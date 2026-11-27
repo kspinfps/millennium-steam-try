@@ -1,0 +1,40 @@
+[plugin]
+id = "com.kspinfps.steam-try"
+name = "Steam TRY (USD → TL)"
+version = "1.0.0"
+author = "kspinfps"
+description = "Steam üzerindeki USD fiyatlarını performans kaybı olmadan anlık kurla Türk Lirası'na (TL) çevirir."
+
+[assets]
+resources = ["resources/**/*"]
+
+[backend]
+entry = "backend/main.lua"
+sources = ["backend/main.lua", "backend/exchange_rate.lua"]
+
+[frontend]
+entry = "frontend/index.tsx"
+
+[webkit]
+entry = "webview/preload.ts"
+
+[compiler]
+output_path = "auto"
+
+[dev]
+auto_restart = true
+reload_steamui_when = "both"
+
+[inspect]
+depth = 4
+colors = true
+show_hidden = true
+
+[logger]
+padding = 0
+backend_prefix = "BCK"
+frontend_prefix = "FRT"
+webview_prefix = "WEB"
+
+[patches]
+debug = false
