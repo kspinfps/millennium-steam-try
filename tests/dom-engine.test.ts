@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import {
+  DEFAULT_SYNC_BUDGET_MS,
   STEAM_TRY_CLASS,
   STYLE_ELEMENT_ID,
   SteamTryDomEngine,
@@ -260,21 +261,28 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
       document: doc,
       root: doc.body,
       frameBudgetMs: 4,
+      syncBudgetMs: DEFAULT_SYNC_BUDGET_MS,
       config: { rate: RATE, enabled: true, showUsd: false, showOriginalUsd: false },
     });
-    engine.start();
 
-    // 4 ms kare bütçesiyle parça parça veya yüksek hızda tamamlanmasını ölç.
+    // İlk senkron mikro-bütçe dilimi (<= 3 ms) + kalan karelerin 4 ms kare bütçesiyle akışını ölç.
     // Tek bir OS/GC duraksaması max'ı şişirebildiği için medyan ve p90 kullanılır.
     let frames = 0;
     const frameTimes: number[] = [];
-    while (true) {
+
+    const startT0 = performance.now();
+    engine.start();
+    const startElapsed = performance.now() - startT0;
+    frames += 1;
+    frameTimes.push(startElapsed);
+
+    while (engine.getPendingCount() > 0 && frames <= 5000) {
       const t0 = performance.now();
       const done = engine.flushBudget(4);
       const elapsed = performance.now() - t0;
       frames += 1;
       frameTimes.push(elapsed);
-      if (done || frames > 5000) {
+      if (done) {
         break;
       }
     }
@@ -298,9 +306,16 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
       expect(priceNodes[i]!.textContent).toBe(expected);
     }
 
-    // Küçük kare bütçesiyle (0.2 ms) kesinlikle birden fazla kareye bölündüğünü doğrula
-    engine.updateConfig({ enabled: false });
-    engine.updateConfig({ enabled: true });
+    // Küçük kare bütçesiyle (0.2 ms, saf manuel/rAF modu) kesinlikle birden fazla kareye bölündüğünü doğrula
+    engine.dispose();
+    engine = new SteamTryDomEngine({
+      document: doc,
+      root: doc.body,
+      frameBudgetMs: 4,
+      syncBudgetMs: 0,
+      config: { rate: RATE, enabled: true, showUsd: false, showOriginalUsd: false },
+    });
+    engine.start();
 
     let slicedFrames = 0;
     while (!engine.flushBudget(0.2)) {
@@ -333,6 +348,7 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
       document: doc,
       root: doc.body,
       frameBudgetMs: 4,
+      syncBudgetMs: 0,
       config: { rate: RATE, enabled: true, showUsd: false, showOriginalUsd: false },
     });
     engine.start();
@@ -382,6 +398,7 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
       document: doc,
       root: removableContainer,
       frameBudgetMs: 4,
+      syncBudgetMs: 0,
       config: { rate: RATE, enabled: true, showUsd: false, showOriginalUsd: false },
     });
     rootEngine.start();
@@ -458,5 +475,76 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
     expect(internalCounts.has(styledParent)).toBe(false);
     expect(internalCounts.has(removedEl)).toBe(false);
     expect(internalCounts.size).toBe(1); // Yalnızca hala bağlı olan #cycle-price kalmalı
+  });
+
+  test('engine.start() sonrası rAF beklemeden normal sayfadaki fiyatları anında senkron TL ye çevirir', () => {
+    doc.body.innerHTML = `
+      <div class="store_page">
+        <span id="p1" class="discount_final_price">$19.99</span>
+        <span id="p2" class="game_purchase_price">$10.00 USD</span>
+        <span id="p3" class="price">$5.00</span>
+      </div>
+    `;
+
+    // rAF callback'lerini hiç çalıştırmadan kuyrukta tut (0-frame flash garantisi testi)
+    const pendingRafs: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback): number => {
+      pendingRafs.push(cb);
+      return pendingRafs.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+    engine = new SteamTryDomEngine({
+      document: doc,
+      root: doc.body,
+      config: { rate: RATE, enabled: true, showUsd: false, showOriginalUsd: false },
+    });
+    engine.start();
+
+    // rAF hiç çalışmadan ve flushSync çağrılmadan fiyatlar anında TL olmalı
+    expect(engine.getPendingCount()).toBe(0);
+    expect(doc.getElementById('p1')!.textContent).toBe('689.65 TL');
+    expect(doc.getElementById('p2')!.textContent).toBe('345.00 TL');
+    expect(doc.getElementById('p3')!.textContent).toBe('172.50 TL');
+  });
+
+  test('MutationObserver ile eklenen yeni fiyat kartını rAF tetiklenmeden önce microtask sonunda anında TL ye çevirir', async () => {
+    doc.body.innerHTML = `<div id="spa-feed"></div>`;
+    const feed = doc.getElementById('spa-feed')!;
+
+    // rAF callback'lerini hiç çalıştırma
+    const pendingRafs: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback): number => {
+      pendingRafs.push(cb);
+      return pendingRafs.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+    engine = new SteamTryDomEngine({
+      document: doc,
+      root: doc.body,
+      config: { rate: RATE, enabled: true, showUsd: false, showOriginalUsd: false },
+    });
+    engine.start();
+
+    // SPA / AJAX ile yeni fiyat kartı ekleniyor
+    const card = doc.createElement('div');
+    card.className = 'store_card';
+    card.innerHTML = `<span id="spa-price" class="discount_final_price">$10.00</span>`;
+    feed.appendChild(card);
+
+    // Yalnızca MutationObserver microtask'inin çalışmasını bekle (rAF hiç çalıştırılmadı)
+    await waitForMicrotasks();
+
+    expect(doc.getElementById('spa-price')!.textContent).toBe('345.00 TL');
+    expect(engine.getPendingCount()).toBe(0);
+
+    // Aynı düğüm üzerinde dinamik metin (characterData) güncellemesi de rAF öncesi anında dönmeli
+    const priceText = doc.getElementById('spa-price')!.firstChild as Text;
+    priceText.nodeValue = '$20.00';
+    await waitForMicrotasks();
+
+    expect(doc.getElementById('spa-price')!.textContent).toBe('690.00 TL');
+    expect(engine.getPendingCount()).toBe(0);
   });
 });

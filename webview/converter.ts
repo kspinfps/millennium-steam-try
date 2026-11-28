@@ -32,6 +32,7 @@ export interface SteamTryDomEngineOptions {
   document?: Document;
   root?: Node;
   frameBudgetMs?: number;
+  syncBudgetMs?: number;
   config?: Partial<EngineConfig>;
 }
 
@@ -51,6 +52,7 @@ const NativeWeakRef: WeakRefCtor | undefined =
 export const STYLE_ELEMENT_ID = 'millennium-steam-try-style';
 export const STEAM_TRY_CLASS = 'steam-try';
 export const DEFAULT_FRAME_BUDGET_MS = 4;
+export const DEFAULT_SYNC_BUDGET_MS = 3;
 
 const STYLE_CSS_TEXT = `.${STEAM_TRY_CLASS} { font-size: 0.8em !important; }`;
 
@@ -279,10 +281,15 @@ export class SteamTryDomEngine {
   private readonly doc: Document;
   private readonly root: Node;
   private readonly frameBudgetMs: number;
+  private readonly syncBudgetMs: number;
 
   private config: EngineConfig;
   private observer: MutationObserver | null = null;
   private rafId: number | null = null;
+  private syncResetRafId: number | null = null;
+  private syncBudgetUsedMs = 0;
+  private syncBudgetWindowStartMs = 0;
+  private syncResetScheduled = false;
   private activeWalker: TreeWalker | null = null;
   private readonly pendingNodes = new Set<Node>();
 
@@ -308,6 +315,8 @@ export class SteamTryDomEngine {
     this.doc = resolvedDoc;
     this.root = options.root ?? resolvedDoc.body ?? resolvedDoc.documentElement;
     this.frameBudgetMs = options.frameBudgetMs ?? DEFAULT_FRAME_BUDGET_MS;
+    const requestedSyncBudget = options.syncBudgetMs ?? DEFAULT_SYNC_BUDGET_MS;
+    this.syncBudgetMs = Math.max(0, Math.min(requestedSyncBudget, this.frameBudgetMs));
     this.config = {
       rate: options.config?.rate ?? 0,
       enabled: options.config?.enabled ?? true,
@@ -347,7 +356,7 @@ export class SteamTryDomEngine {
 
     if (this.isReadyToConvert()) {
       this.enqueueNode(this.root);
-      this.scheduleFlush();
+      this.flushWithinSyncBudget();
     }
   }
 
@@ -395,14 +404,15 @@ export class SteamTryDomEngine {
 
     this.reapplyAll();
 
+    const wasReady =
+      prev.enabled && Number.isFinite(prev.rate) && prev.rate > 0;
     const needsFullScan =
-      !prev.enabled ||
-      prev.rate <= 0 ||
+      !wasReady ||
       (prev.showOriginalUsd && !next.showOriginalUsd);
 
     if (this.started && needsFullScan) {
       this.enqueueNode(this.root);
-      this.scheduleFlush();
+      this.flushWithinSyncBudget();
     }
   }
 
@@ -595,6 +605,14 @@ export class SteamTryDomEngine {
       this.rafId = null;
     }
 
+    if (this.syncResetRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.syncResetRafId);
+      this.syncResetRafId = null;
+    }
+    this.syncResetScheduled = false;
+    this.syncBudgetUsedMs = 0;
+    this.syncBudgetWindowStartMs = 0;
+
     this.clearPendingQueue();
     this.restoreAll();
 
@@ -671,7 +689,7 @@ export class SteamTryDomEngine {
       }
 
       if (enqueued) {
-        this.scheduleFlush();
+        this.flushWithinSyncBudget();
       }
     });
 
@@ -702,6 +720,64 @@ export class SteamTryDomEngine {
     }
   }
 
+  private resetSyncBudgetWindow(timestamp: number = nowMs()): void {
+    this.syncBudgetUsedMs = 0;
+    this.syncBudgetWindowStartMs = timestamp;
+  }
+
+  private scheduleSyncBudgetReset(): void {
+    if (
+      this.disposed ||
+      this.syncResetScheduled ||
+      this.rafId !== null ||
+      this.syncBudgetMs <= 0 ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      return;
+    }
+
+    this.syncResetScheduled = true;
+    this.syncResetRafId = requestAnimationFrame(() => {
+      this.syncResetRafId = null;
+      this.syncResetScheduled = false;
+      this.resetSyncBudgetWindow();
+    });
+  }
+
+  private flushWithinSyncBudget(): void {
+    if (this.disposed || !this.isReadyToConvert()) {
+      return;
+    }
+
+    const syncBudgetLimit = Math.min(this.syncBudgetMs, this.frameBudgetMs);
+    if (syncBudgetLimit <= 0) {
+      this.scheduleFlush();
+      return;
+    }
+
+    const now = nowMs();
+    if (
+      this.syncBudgetWindowStartMs === 0 ||
+      now - this.syncBudgetWindowStartMs >= 16
+    ) {
+      this.resetSyncBudgetWindow(now);
+    }
+
+    const remaining = syncBudgetLimit - this.syncBudgetUsedMs;
+    if (remaining > 0.2) {
+      const t0 = nowMs();
+      const finished = this.flushBudget(remaining);
+      this.syncBudgetUsedMs += Math.max(0, nowMs() - t0);
+      if (!finished && !this.disposed) {
+        this.scheduleFlush();
+      } else {
+        this.scheduleSyncBudgetReset();
+      }
+    } else {
+      this.scheduleFlush();
+    }
+  }
+
   private scheduleFlush(): void {
     if (this.disposed || this.rafId !== null) {
       return;
@@ -710,6 +786,7 @@ export class SteamTryDomEngine {
     if (typeof requestAnimationFrame === 'function') {
       this.rafId = requestAnimationFrame(() => {
         this.rafId = null;
+        this.resetSyncBudgetWindow();
         if (this.disposed) {
           return;
         }

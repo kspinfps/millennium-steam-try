@@ -7,7 +7,7 @@ import {
 } from '../webview/converter';
 import main from '../webview/preload';
 
-const SESSION_CACHE_KEY = 'millennium_steam_try_state_v1';
+const STORAGE_KEY = 'millennium_steam_try_state_v1';
 
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -135,7 +135,7 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     doc.body.innerHTML = `<div id="p" class="discount_final_price">$10.00</div>`;
 
     const cached = makeState({ rate: 34.5, rev: 1 });
-    w.sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(cached));
+    w.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(cached));
 
     let resolveBackend!: (value: ExchangeRateState) => void;
     let getStateCalls = 0;
@@ -270,5 +270,93 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     await waitMs(30);
 
     expect(getStateCalls).toBe(1);
+  });
+
+  test('sessionStorage boşken localStorage daki taze kurla t = 0 ms anında dönüşüm yapar', async () => {
+    const w = setupDom('https://store.steampowered.com/app/570');
+    doc.body.innerHTML = `<div id="p" class="discount_final_price">$10.00</div>`;
+
+    // sessionStorage tamamen boş; localStorage'da 12 saatlik (24 saat TTL içinde) taze kur var
+    w.sessionStorage.clear();
+    const cached = makeState({
+      rate: 34.5,
+      updated_at: Math.floor(Date.now() / 1000) - 12 * 60 * 60,
+      rev: 1,
+    });
+    w.localStorage.setItem(STORAGE_KEY, JSON.stringify(cached));
+
+    // rAF callback'lerini hiç çalıştırmadan t = 0 ms senkron dönüşümü doğrula
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.requestAnimationFrame = () => 1;
+    g.cancelAnimationFrame = () => {};
+
+    let resolveBackend!: (value: ExchangeRateState) => void;
+    let getStateCalls = 0;
+    g.backend = {
+      get_state: () => {
+        getStateCalls += 1;
+        return new Promise<ExchangeRateState>((resolve) => {
+          resolveBackend = resolve;
+        });
+      },
+    };
+
+    const mainPromise = main();
+
+    // Hiç await / timer / rAF olmadan t = 0 ms anında fiyat TL'ye dönmüş olmalı
+    expect(doc.getElementById('p')!.textContent).toBe('345.00 TL');
+    expect(getStateCalls).toBe(1);
+
+    // Arka plandaki backend yanıtı güncel kurla gelince hem DOM hem iki depo güncellenmeli
+    const fresh = makeState({ rate: 35.0, rev: 2 });
+    resolveBackend(fresh);
+    await mainPromise;
+
+    expect(doc.getElementById('p')!.textContent).toBe('350.00 TL');
+    expect(JSON.parse(w.localStorage.getItem(STORAGE_KEY)!).rate).toBe(35.0);
+    expect(JSON.parse(w.sessionStorage.getItem(STORAGE_KEY)!).rate).toBe(35.0);
+  });
+
+  test('document.readyState loading iken DOMContentLoaded beklenmeden document.documentElement üzerinde gözlem hemen başlar', async () => {
+    const w = setupDom('https://store.steampowered.com/app/730');
+
+    // document_start anını simüle et: <body> henüz parse edilmemiş ve readyState === 'loading'
+    doc.body.remove();
+    expect(doc.body).toBeNull();
+    expect(doc.documentElement).not.toBeNull();
+    Object.defineProperty(doc, 'readyState', {
+      value: 'loading',
+      configurable: true,
+    });
+
+    const cached = makeState({ rate: 34.5, rev: 1 });
+    w.localStorage.setItem(STORAGE_KEY, JSON.stringify(cached));
+
+    // rAF çalışmasa bile MutationObserver microtask'i ile anında dönüşüm beklenir
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.requestAnimationFrame = () => 1;
+    g.cancelAnimationFrame = () => {};
+
+    let resolveBackend!: (value: ExchangeRateState) => void;
+    g.backend = {
+      get_state: () =>
+        new Promise<ExchangeRateState>((resolve) => {
+          resolveBackend = resolve;
+        }),
+    };
+
+    const mainPromise = main();
+
+    // DOMContentLoaded hiç tetiklenmeden <body> ve fiyat düğümü parse edilip ekleniyor
+    const body = doc.createElement('body');
+    body.innerHTML = `<div id="early-price" class="discount_final_price">$10.00</div>`;
+    doc.documentElement.appendChild(body);
+
+    await waitMs(15);
+
+    expect(doc.getElementById('early-price')!.textContent).toBe('345.00 TL');
+
+    resolveBackend(cached);
+    await mainPromise;
   });
 });

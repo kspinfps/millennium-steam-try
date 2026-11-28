@@ -5,8 +5,8 @@ import {
 } from './converter';
 
 const STEAM_DOMAIN_RE = /(^|\.)(steampowered|steamcommunity)\.com$/i;
-const SESSION_CACHE_KEY = 'millennium_steam_try_state_v1';
-const SESSION_CACHE_TTL_SEC = 30 * 60;
+const STORAGE_KEY = 'millennium_steam_try_state_v1';
+const BOOT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const VISIBLE_POLL_INTERVAL_MS = 2000;
 const COLD_RETRY_DELAY_MS = 400;
 const MAX_COLD_RETRIES = 12;
@@ -30,26 +30,37 @@ function stateToEngineConfig(state: ExchangeRateState): EngineConfig {
   };
 }
 
+function parseFreshCachedState(raw: string | null): ExchangeRateState | null {
+  if (!raw) {
+    return null;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!isValidState(parsed) || parsed.rate <= 0) {
+    return null;
+  }
+  const updatedAt = typeof parsed.updated_at === 'number' ? parsed.updated_at : 0;
+  if (updatedAt <= 0) {
+    return null;
+  }
+  const ageMs = Date.now() - updatedAt * 1000;
+  if (ageMs < -300_000 || ageMs > BOOT_CACHE_TTL_MS) {
+    return null;
+  }
+  return parsed;
+}
+
 function readFreshCachedState(): ExchangeRateState | null {
   try {
-    const raw = window.sessionStorage.getItem(SESSION_CACHE_KEY);
-    if (!raw) {
-      return null;
+    const fromLocal = parseFreshCachedState(window.localStorage.getItem(STORAGE_KEY));
+    if (fromLocal) {
+      return fromLocal;
     }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isValidState(parsed) || parsed.rate <= 0) {
-      return null;
-    }
-    const nowSec = Date.now() / 1000;
-    const updatedAt = typeof parsed.updated_at === 'number' ? parsed.updated_at : 0;
-    if (updatedAt <= 0) {
-      return null;
-    }
-    const ageSec = nowSec - updatedAt;
-    if (ageSec < -300 || ageSec > SESSION_CACHE_TTL_SEC) {
-      return null;
-    }
-    return parsed;
+  } catch {
+    // Ignore localStorage access / JSON errors and fall back to sessionStorage.
+  }
+
+  try {
+    return parseFreshCachedState(window.sessionStorage.getItem(STORAGE_KEY));
   } catch {
     return null;
   }
@@ -59,8 +70,14 @@ function writeCachedState(state: ExchangeRateState): void {
   if (!Number.isFinite(state.rate) || state.rate <= 0) {
     return;
   }
+  const serialized = JSON.stringify(state);
   try {
-    window.sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(STORAGE_KEY, serialized);
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+  try {
+    window.sessionStorage.setItem(STORAGE_KEY, serialized);
   } catch {
     // Ignore storage quota / privacy mode errors.
   }
@@ -106,13 +123,13 @@ export default async function main(): Promise<void> {
   const cachedState = readFreshCachedState();
   let lastState: ExchangeRateState | null = cachedState;
 
-  const ensureEngineStarted = (): void => {
+  const ensureEngineStarted = (): boolean => {
     if (disposed || engine) {
-      return;
+      return Boolean(engine);
     }
-    const root = document.body || document.documentElement;
+    const root = document.body ?? document.documentElement;
     if (!root) {
-      return;
+      return false;
     }
     engine = new SteamTryDomEngine({
       document,
@@ -127,6 +144,7 @@ export default async function main(): Promise<void> {
           },
     });
     engine.start();
+    return true;
   };
 
   const clearColdRetry = (): void => {
@@ -158,7 +176,12 @@ export default async function main(): Promise<void> {
           engine.updateConfig(stateToEngineConfig(nextRaw));
         }
       } else {
+        const shouldRefreshCache =
+          !lastState || lastState.updated_at !== nextRaw.updated_at;
         lastState = nextRaw;
+        if (shouldRefreshCache) {
+          writeCachedState(nextRaw);
+        }
       }
 
       if (nextRaw.rate > 0) {
@@ -222,10 +245,8 @@ export default async function main(): Promise<void> {
 
   activeCleanup = cleanup;
 
-  if (document.readyState === 'loading') {
+  if (!ensureEngineStarted()) {
     document.addEventListener('DOMContentLoaded', handleDomReady, { once: true });
-  } else {
-    ensureEngineStarted();
   }
 
   window.addEventListener('focus', handleFocus);

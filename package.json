@@ -1,6 +1,6 @@
 {
   "name": "millennium-steam-try",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "scripts": {
     "dev": "./node_modules/.bin/starlight watch",
