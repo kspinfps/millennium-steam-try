@@ -8,6 +8,7 @@
 ---@field enabled boolean
 ---@field show_usd boolean
 ---@field show_original_usd boolean
+---@field convert_client_ui boolean
 
 local logger        = require("logger")
 local millennium    = require("millennium")

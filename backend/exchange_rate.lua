@@ -8,6 +8,7 @@ local M = {}
 local TTL_SECONDS           = 1800
 local FAIL_COOLDOWN_SECONDS = 60
 local HTTP_TIMEOUT_SECONDS  = 3
+local HTTP_USER_AGENT       = "Millennium-Steam-TRY/1.1.0 (+https://github.com/kspinfps/millennium-steam-try)"
 local MIN_VALID_RATE        = 1
 local MAX_VALID_RATE        = 10000
 
@@ -79,6 +80,7 @@ local state = {
     enabled           = true,
     show_usd          = false,
     show_original_usd = false,
+    convert_client_ui = true,
 }
 
 ---@type function|nil
@@ -121,6 +123,7 @@ local function build_snapshot()
         enabled           = state.enabled,
         show_usd          = state.show_usd,
         show_original_usd = state.show_original_usd,
+        convert_client_ui = state.convert_client_ui,
     }
 end
 
@@ -129,7 +132,10 @@ local function fetch_rate_impl()
 
     for i = 1, #SOURCES do
         local src = SOURCES[i]
-        local res, req_err = http.get(src.url, { timeout = HTTP_TIMEOUT_SECONDS })
+        local res, req_err = http.get(src.url, {
+            timeout = HTTP_TIMEOUT_SECONDS,
+            user_agent = HTTP_USER_AGENT,
+        })
 
         if res and res.status == 200 and type(res.body) == "string" then
             local ok, parsed = pcall(json.decode, res.body)
@@ -237,6 +243,7 @@ function M.init()
     state.enabled = config_bool(millennium.config.get("enabled"), true)
     state.show_usd = config_bool(millennium.config.get("show_usd"), false)
     state.show_original_usd = config_bool(millennium.config.get("show_original_usd"), false)
+    state.convert_client_ui = config_bool(millennium.config.get("convert_client_ui"), true)
 
     if unsubscribe_config then
         pcall(unsubscribe_config)
@@ -250,6 +257,8 @@ function M.init()
             state.show_usd = config_bool(value, false)
         elseif key == "show_original_usd" then
             state.show_original_usd = config_bool(value, false)
+        elseif key == "convert_client_ui" then
+            state.convert_client_ui = config_bool(value, true)
         else
             return
         end

@@ -38,6 +38,7 @@ function makeState(overrides: Partial<ExchangeRateState> = {}): ExchangeRateStat
     enabled: true,
     show_usd: false,
     show_original_usd: false,
+    convert_client_ui: true,
     ...overrides,
   };
 }
@@ -358,5 +359,34 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
 
     resolveBackend(cached);
     await mainPromise;
+  });
+
+  test('convert_client_ui: false iken webview mağaza dönüşümü çalışmaya devam eder, enabled: false iken durur', async () => {
+    const w = setupDom('https://store.steampowered.com/app/440');
+    doc.body.innerHTML = `<div id="p" class="discount_final_price">$10.00</div>`;
+
+    let currentState = makeState({
+      rate: 34.5,
+      rev: 1,
+      enabled: true,
+      convert_client_ui: false,
+    });
+    (globalThis as unknown as Record<string, unknown>).backend = {
+      get_state: async () => currentState,
+    };
+
+    await main();
+    await waitMs(30);
+    expect(doc.getElementById('p')!.textContent).toBe('345.00 TL');
+
+    currentState = makeState({
+      rate: 34.5,
+      rev: 2,
+      enabled: false,
+      convert_client_ui: false,
+    });
+    w.dispatchEvent(new w.Event('focus'));
+    await waitMs(30);
+    expect(doc.getElementById('p')!.textContent).toBe('$10.00');
   });
 });

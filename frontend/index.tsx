@@ -8,41 +8,39 @@ import {
   usePluginConfig,
 } from 'millennium';
 import { useCallback, useEffect, useRef, useState } from 'react';
-
-interface ExchangeRateState {
-  rate: number;
-  updated_at: number;
-  source: string;
-  refreshing: boolean;
-  error: string;
-  rev: number;
-  enabled: boolean;
-  show_usd: boolean;
-  show_original_usd: boolean;
-}
+import { convertUsdText, type ExchangeRateState } from '../shared/converter';
+import { startClientUiManager } from './client-ui';
 
 const REFRESH_POLL_INTERVAL_MS = 400;
 const REFRESH_POLL_MAX_ATTEMPTS = 25;
 
-const SOURCE_LABELS: Record<string, string> = {
-  'binance-vision': 'Binance Data',
-  binance: 'Binance',
-  'open-er-api': 'Open Exchange Rates',
-  frankfurter: 'Frankfurter (ECB)',
-  cache: 'Önbellek',
-};
+function detectTurkishSync(): boolean {
+  try {
+    return (window as any).LocalizationManager?.m_rgLocalesToUse?.[0] === 'turkish';
+  } catch {
+    return false;
+  }
+}
 
-function formatSourceLabel(source: string): string {
+function formatSource(source: string, tr: boolean): string {
   if (!source) {
     return '—';
   }
-  return SOURCE_LABELS[source] ?? source;
+  const labels: Record<string, string> = {
+    'binance-vision': 'Binance Data',
+    binance: 'Binance',
+    'open-er-api': 'Open Exchange Rates',
+    frankfurter: 'Frankfurter (ECB)',
+    cache: tr ? 'Önbellek' : 'Cache',
+  };
+  return labels[source] ?? source;
 }
 
-function formatUpdatedAt(timestampSec: number): string {
+function formatUpdatedAt(timestampSec: number, tr: boolean): string {
   if (!Number.isFinite(timestampSec) || timestampSec <= 0) {
-    return 'Henüz güncellenmedi';
+    return tr ? 'Henüz güncellenmedi' : 'Not updated yet';
   }
+  const locale = tr ? 'tr-TR' : 'en-US';
   const date = new Date(timestampSec * 1000);
   const now = new Date();
   const isSameDay =
@@ -52,13 +50,13 @@ function formatUpdatedAt(timestampSec: number): string {
 
   try {
     if (isSameDay) {
-      return date.toLocaleTimeString('tr-TR', {
+      return date.toLocaleTimeString(locale, {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
       });
     }
-    return date.toLocaleString('tr-TR', {
+    return date.toLocaleString(locale, {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -70,17 +68,18 @@ function formatUpdatedAt(timestampSec: number): string {
   }
 }
 
-const FallbackTrySvg = () => (
+const TryIcon = () => (
   <svg
-    viewBox="0 0 24 24"
     width="16"
     height="16"
+    viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
     strokeWidth="2.2"
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
+    style={{ marginRight: '5px', flexShrink: 0 }}
   >
     <path d="M9 4v16c5 0 8-3 8-7" />
     <path d="M6 10.5l9-2.5" />
@@ -88,81 +87,50 @@ const FallbackTrySvg = () => (
   </svg>
 );
 
-const TryIcon = () => {
-  const [iconSvg, setIconSvg] = useState<string>('');
-
-  useEffect(() => {
-    let active = true;
-
-    if (typeof backend !== 'undefined' && typeof backend.get_icon_svg === 'function') {
-      Promise.resolve(backend.get_icon_svg())
-        .then((svg) => {
-          if (active && typeof svg === 'string') {
-            const trimmed = svg.trim();
-            if (trimmed.startsWith('<svg') && !/<script|on\w+\s*=/i.test(trimmed)) {
-              setIconSvg(trimmed);
-            }
-          }
-        })
-        .catch(() => {
-          // Keep inline fallback SVG on error.
-        });
-    }
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  if (iconSvg) {
-    return (
-      <div
-        className="SteamClientHomebrewIcon"
-        style={{
-          width: '16px',
-          height: '16px',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginRight: '5px',
-        }}
-        dangerouslySetInnerHTML={{ __html: iconSvg }}
-      />
-    );
-  }
-
-  return (
-    <div
-      className="SteamClientHomebrewIcon"
-      style={{
-        width: '16px',
-        height: '16px',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginRight: '5px',
-      }}
-    >
-      <FallbackTrySvg />
-    </div>
-  );
-};
-
 const SettingsContent = () => {
   const [enabledConfig, setEnabledConfig] = usePluginConfig<boolean>('enabled');
+  const [convertClientUiConfig, setConvertClientUiConfig] =
+    usePluginConfig<boolean>('convert_client_ui');
   const [showUsdConfig, setShowUsdConfig] = usePluginConfig<boolean>('show_usd');
   const [showOriginalUsdConfig, setShowOriginalUsdConfig] =
     usePluginConfig<boolean>('show_original_usd');
 
   const enabled = enabledConfig ?? true;
+  const convertClientUi = convertClientUiConfig ?? true;
   const showUsd = showUsdConfig ?? false;
   const showOriginalUsd = showOriginalUsdConfig ?? false;
 
+  const [isTurkish, setIsTurkish] = useState<boolean>(detectTurkishSync);
   const [rateState, setRateState] = useState<ExchangeRateState | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   const mountedRef = useRef<boolean>(true);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const tr = isTurkish;
+
+  useEffect(() => {
+    let active = true;
+    try {
+      const pending = (globalThis as any).SteamClient?.Settings?.GetCurrentLanguage?.();
+      if (pending && typeof pending.then === 'function') {
+        pending
+          .then((lang: string) => {
+            if (active) {
+              setIsTurkish(lang === 'turkish');
+            }
+          })
+          .catch(() => {
+            /* keep sync guess */
+          });
+      }
+    } catch {
+      /* keep sync guess */
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -202,8 +170,7 @@ const SettingsContent = () => {
           const updated =
             latest !== null &&
             ((baselineRev !== undefined && latest.rev !== baselineRev) ||
-              (baselineUpdatedAt !== undefined &&
-                latest.updated_at !== baselineUpdatedAt));
+              (baselineUpdatedAt !== undefined && latest.updated_at !== baselineUpdatedAt));
 
           if (
             (latest && !latest.refreshing && (updated || attempts >= 2)) ||
@@ -268,33 +235,62 @@ const SettingsContent = () => {
     }
   }, [isRefreshing, rateState, startRefreshPolling]);
 
-  const rateText =
-    rateState && Number.isFinite(rateState.rate) && rateState.rate > 0
-      ? `1 USD = ${rateState.rate.toFixed(4)} TL`
-      : isRefreshing
+  const hasRate = !!rateState && Number.isFinite(rateState.rate) && rateState.rate > 0;
+
+  const rateText = hasRate
+    ? `1 USD = ${rateState!.rate.toFixed(4)} TL`
+    : isRefreshing
+      ? tr
         ? 'Kur yükleniyor...'
-        : 'Henüz çekilmedi';
+        : 'Loading rate...'
+      : tr
+        ? 'Henüz çekilmedi'
+        : 'Not fetched yet';
 
   const rateDescriptionParts: string[] = [];
   if (rateState) {
     if (rateState.source) {
-      rateDescriptionParts.push(`Kaynak: ${formatSourceLabel(rateState.source)}`);
+      rateDescriptionParts.push(
+        `${tr ? 'Kaynak' : 'Source'}: ${formatSource(rateState.source, tr)}`,
+      );
     }
-    rateDescriptionParts.push(`Son güncelleme: ${formatUpdatedAt(rateState.updated_at)}`);
+    rateDescriptionParts.push(
+      `${tr ? 'Son güncelleme' : 'Last updated'}: ${formatUpdatedAt(rateState.updated_at, tr)}`,
+    );
     if (rateState.error) {
-      rateDescriptionParts.push(`Uyarı: ${rateState.error}`);
+      rateDescriptionParts.push(`${tr ? 'Uyarı' : 'Warning'}: ${rateState.error}`);
     }
   } else {
-    rateDescriptionParts.push('Kur bilgisi arka plandan okunuyor...');
+    rateDescriptionParts.push(
+      tr ? 'Kur bilgisi arka plandan okunuyor...' : 'Reading rate from the backend...',
+    );
+  }
+
+  let walletUsd = '';
+  let walletConverted: string | null = null;
+  try {
+    const raw = (window as any).App?.m_CurrentUser?.strAccountBalance;
+    if (typeof raw === 'string' && raw.includes('$')) {
+      walletUsd = raw.trim();
+      if (hasRate) {
+        walletConverted = convertUsdText(walletUsd, rateState!.rate, { showUsd: false });
+      }
+    }
+  } catch {
+    /* wallet preview is optional */
   }
 
   return (
     <>
-      <PanelSection title="Fiyat Görünümü">
+      <PanelSection title={tr ? 'Fiyat Görünümü' : 'Price Display'}>
         <PanelSectionRow>
           <Field
-            label="Dolar → TL Çeviriciyi Etkinleştir"
-            description="Steam mağaza, sepet ve topluluk pazarı fiyatlarını Türk Lirası olarak gösterir."
+            label={tr ? 'Dolar → TL Çeviriciyi Etkinleştir' : 'Enable USD → TL Converter'}
+            description={
+              tr
+                ? 'Steam mağaza, sepet ve topluluk pazarı fiyatlarını Türk Lirası olarak gösterir.'
+                : 'Shows Steam store, cart and Community Market prices in Turkish Lira.'
+            }
             childrenLayout="inline"
             bottomSeparator="standard"
           >
@@ -309,8 +305,34 @@ const SettingsContent = () => {
 
         <PanelSectionRow>
           <Field
-            label="Orijinal USD Fiyatını Yanında Göster"
-            description="Kapalıyken dolar yazan yerlerde yalnızca Türk Lirası görünür. Açıldığında 19.99$ (689.65 TL) biçiminde gösterir."
+            label={tr ? 'Steam İstemci Arayüzünü Çevir' : 'Convert Steam Client UI'}
+            description={
+              tr
+                ? 'Başlık çubuğu cüzdanı, Ayarlar, Bildirim Toast\'ları, Overlay ve Big Picture.'
+                : 'Titlebar wallet, Settings, Notification Toasts, Overlay & Big Picture.'
+            }
+            childrenLayout="inline"
+            bottomSeparator="standard"
+            disabled={!enabled}
+          >
+            <Toggle
+              value={convertClientUi}
+              disabled={!enabled}
+              onChange={(checked: boolean) => {
+                void setConvertClientUiConfig(checked);
+              }}
+            />
+          </Field>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <Field
+            label={tr ? 'Orijinal USD Fiyatını Yanında Göster' : 'Show Original USD Alongside'}
+            description={
+              tr
+                ? 'Kapalıyken dolar yazan yerlerde yalnızca Türk Lirası görünür. Açıldığında 19.99$ (689.65 TL) biçiminde gösterir.'
+                : 'When off, only Turkish Lira is shown. When on, prices appear like $19.99 (689.65 TL).'
+            }
             childrenLayout="inline"
             bottomSeparator="standard"
             disabled={!enabled}
@@ -327,8 +349,12 @@ const SettingsContent = () => {
 
         <PanelSectionRow>
           <Field
-            label="İndirimsiz Fiyatları USD Bırak"
-            description="Açıldığında indirimli ürünlerin üstü çizili eski fiyatları dolar olarak kalır."
+            label={tr ? 'İndirimsiz Fiyatları USD Bırak' : 'Keep Original Struck-Through Prices in USD'}
+            description={
+              tr
+                ? 'Açıldığında indirimli ürünlerin üstü çizili eski fiyatları dolar olarak kalır.'
+                : 'When on, the struck-through pre-discount prices of items on sale stay in USD.'
+            }
             childrenLayout="inline"
             bottomSeparator="none"
             disabled={!enabled}
@@ -344,7 +370,17 @@ const SettingsContent = () => {
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Güncel USD/TRY Kuru">
+      <PanelSection title={tr ? 'Güncel USD/TRY Kuru' : 'Current USD/TRY Rate'}>
+        {walletUsd && walletConverted ? (
+          <PanelSectionRow>
+            <Field
+              label={tr ? 'Steam Cüzdanı' : 'Steam Wallet'}
+              description={`${walletUsd} → ${walletConverted}`}
+              bottomSeparator="standard"
+            />
+          </PanelSectionRow>
+        ) : null}
+
         <PanelSectionRow>
           <Field
             label={rateText}
@@ -361,16 +397,26 @@ const SettingsContent = () => {
                 void handleRefreshNow();
               }}
             >
-              {isRefreshing ? 'Güncelleniyor...' : 'Kuru Şimdi Güncelle'}
+              {isRefreshing
+                ? tr
+                  ? 'Güncelleniyor...'
+                  : 'Refreshing...'
+                : tr
+                  ? 'Kuru Şimdi Güncelle'
+                  : 'Refresh Rate Now'}
             </DialogButton>
           </Field>
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Bilgilendirme">
+      <PanelSection title={tr ? 'Bilgilendirme' : 'Notice'}>
         <PanelSectionRow>
           <Field
-            description="Not: Sepet dahil tüm mağaza ve pazar sayfaları TL olarak gösterilir; yalnızca son kart/ödeme ekranında (checkout.steampowered.com) Millennium güvenlik kilidi gereği Steam'in tahsil edeceği gerçek USD tutarı görünür."
+            description={
+              tr
+                ? "Not: Sepet dahil tüm mağaza ve pazar sayfaları TL olarak gösterilir; yalnızca son kart/ödeme ekranında (checkout.steampowered.com) Millennium güvenlik kilidi gereği Steam'in tahsil edeceği gerçek USD tutarı görünür."
+                : 'Note: All store and market pages, including the cart, are shown in TL. Only the final card/payment screen (checkout.steampowered.com) shows the real USD amount Steam will charge, due to a Millennium security lock.'
+            }
             bottomSeparator="none"
           />
         </PanelSectionRow>
@@ -379,7 +425,11 @@ const SettingsContent = () => {
   );
 };
 
-export default definePlugin(() => ({
-  icon: <TryIcon />,
-  content: <SettingsContent />,
-}));
+export default definePlugin(() => {
+  const cleanupClientUi = startClientUiManager();
+  return {
+    icon: <TryIcon />,
+    content: <SettingsContent />,
+    onDismount: cleanupClientUi,
+  };
+});

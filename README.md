@@ -1,61 +1,96 @@
 # Steam TRY (USD → TL)
 
-Steam istemcisi içindeki **USD ($)** fiyatlarını, performans kaybı olmadan anlık döviz kuruyla **Türk Lirası'na (TL)** çeviren [Millennium](https://steambrew.app/) (Starlight v2) eklentisidir.
+A zero-jank [Millennium](https://steambrew.app/) (Starlight v2) plugin that converts **USD ($)** prices and wallet balances to **Turkish Lira (TL / TRY)** across **both** the native Steam Desktop Client UI and Steam Store/Community pages using live exchange rates.
 
-> **English Summary:** A zero-jank [Millennium](https://steambrew.app/) (Starlight v2) plugin that converts Steam store **USD ($)** prices to **Turkish Lira (TL / TRY)** using live exchange rates. Defaults to TRY-only display with optional USD display, powered by an async LuaJIT coroutine backend with a 4-source rate fallback chain.
+> 🇹🇷 [Türkçe açıklama aşağıdadır](#türkçe-özet)
 
 ---
 
-## Özellikler / Features
+## Features
 
-- **Varsayılan Olarak Sadece TL (TRY-Only Default):** Fiyatlar doğrudan Türk Lirası (`TL`, örn. `689.65 TL`) olarak gösterilir (`enabled = true`, `show_usd = false`, `show_original_usd = false`). İsteğe bağlı olarak ayarlar üzerinden USD karşılığı da gösterilebilir.
-- **Sıfır FPS Düşüşü / Sıfır Bloklama (Zero FPS Drop):**
-  - LuaJIT backend'i `on_load()` sırasında yalnızca önbelleği yükler ve anında `millennium.ready()` çağırır; açılışta senkron ağ isteği yapılmaz.
-  - Tüm kur sorguları `millennium.start_coroutine` ile arka planda asenkron yürütülür; `@ffi` çağrıları (`get_state`, `request_refresh`) bellek içi durumu **< 1 ms** içinde döndürür.
-- **4 Kaynaklı Kur Yedekleme Zinciri (4-Source Fallback Chain):**
+- **Native Steam Desktop Client UI + WebViews:**
+  - Converts USD amounts inside the native Steam client shell: **titlebar wallet balance**, **account menu**, **Settings → Account**, **desktop & Big Picture notification toasts**, and the **in-game Overlay shell**, plus a **live wallet conversion preview** inside Millennium Settings.
+  - Converts prices across **Steam Store**, **Cart**, **Wishlist**, and **Community Market** WebViews.
+- **TL-Only by Default, Optional Side-by-Side USD:**
+  - Displays clean Turkish Lira prices by default (e.g. `689.65 TL`), with an optional setting to show the original USD price side by side.
+- **Automatic English & Turkish Settings UI:**
+  - Settings automatically match your Steam client language (English or Turkish).
+- **Zero FPS Impact & React-Safe DOM Engine:**
+  - **Starlight v2 LuaJIT async coroutine backend (0ms FFI lock):** `on_load()` only restores the cached rate and calls `millennium.ready()` immediately—no synchronous network I/O on startup. Rate refreshes run asynchronously via `millennium.start_coroutine`, so `@ffi` calls (`get_state`, `request_refresh`) return in-memory state in `< 1 ms`.
+  - **Leaf `Text` node + `WeakMap` DOM engine:** Mutates only leaf text nodes without breaking React reconciliation, backed by a **3ms pre-paint micro-budget** and **4ms `rAF` frame cap** for zero FPS drops and flash-free navigation.
+- **4-Source Exchange Rate Fallback Chain (Zero Telemetry):**
   1. `binance-vision` (`data-api.binance.vision` — `USDTTRY`)
   2. `binance` (`api.binance.com` — `USDTTRY`)
   3. `open-er-api` (`open.er-api.com` — `USD → TRY`)
   4. `frankfurter` (`api.frankfurter.app` — `USD → TRY`)
-  - Her istek 3 saniye zaman aşımına, 30 dakikalık (1800 sn) önbellek ömrüne (TTL), başarısızlık sonrası 60 saniye yeniden deneme beklemesine (cooldown) ve kalıcı yapılandırma önbelleğine sahiptir.
-- **Esin ve Uyum (`steam-try-chrome`):** Fiyat ayrıştırma ve TL biçimlendirme yaklaşımı, [ArdaGnsrn/steam-try-chrome](https://github.com/ArdaGnsrn/steam-try-chrome) eklentisinden esinlenilerek Steam masaüstü istemcisi ve Millennium mimarisine uyarlanmıştır.
+  - 30-minute (1800s) persistent cache, 3-second request timeout, 60-second failure cooldown, and completely transparent & privacy-friendly (zero telemetry or tracking).
 
 ---
 
-## Önemli Güvenlik Notu (`checkout.steampowered.com`)
+## Security Note (`checkout.steampowered.com`)
 
-Millennium güvenlik politikası gereği ödeme ve kasa sayfalarına (`checkout.steampowered.com`) enjeksiyon yapılması kasıtlı olarak engellenmiştir. Bu nedenle ödeme ekranındaki fiyatlar Steam'in orijinal para biriminde görünmeye devam eder; bu durum beklenen güvenlik davranışıdır.
-
-*(Note: By design, Millennium does not inject plugins into `checkout.steampowered.com` for payment security, so checkout pages remain unmodified.)*
+By design, Millennium blocks plugin injection on payment and checkout pages (`checkout.steampowered.com`) to protect billing security. Prices on checkout screens remain in Steam's original currency—this is expected behavior.
 
 ---
 
-## Kurulum ve Derleme / Build & Development
+## Installation
 
-Gereksinimler: [Bun](https://bun.sh/) ve [Millennium](https://steambrew.app/).
+- **1-Click (Recommended):** Search for **Steam TRY (USD → TL)** in the [Millennium Plugin Store](https://steambrew.app/plugins) and click **Install**.
+- **Manual:** Download the latest `.star` release from [GitHub Releases](https://github.com/kspinfps/millennium-steam-try/releases) and drop it into your Millennium plugins directory.
+
+---
+
+## Development
+
+Requirements: [Bun](https://bun.sh/) and [Millennium](https://steambrew.app/).
 
 ```bash
-# Bağımlılıkları yükle (LSP tiplerini otomatik hazırlar)
+# Install dependencies (automatically prepares Starlight LSP types)
 bun install
 
-# Geliştirme derlemesi (Millennium eklenti klasörüne otomatik kurar)
-bun run build
-
-# Canlı geliştirme / izleme modu
-bun run dev
-
-# Dağıtım (release) paketi oluştur (dist/ içine .star paketi)
+# Build release package (.star bundle in dist/)
 bun run build:release
 
-# TypeScript tip kontrolü
+# Type-check frontend, webview, and shared modules
 bun run typecheck
 
-# Testleri çalıştır
+# Run unit tests
 bun test
 ```
 
 ---
 
-## Lisans / License
+## Credits & License
 
-Bu proje [MIT Lisansı](./LICENSE) ile lisanslanmıştır. © 2026 kspinfps.
+- Price parsing and TL display format are respectfully inspired by [ArdaGnsrn/steam-try-chrome](https://github.com/ArdaGnsrn/steam-try-chrome) and adapted for the native Steam Desktop Client and Millennium Starlight v2 architecture.
+- Licensed under the [MIT License](./LICENSE). © 2026 kspinfps.
+
+---
+
+## Türkçe Özet
+
+**Steam TRY (USD → TL)**, Steam'deki **USD ($)** fiyatlarını ve cüzdan bakiyelerini performans kaybı olmadan anlık döviz kuruyla **Türk Lirası'na (TL)** çeviren [Millennium](https://steambrew.app/) (Starlight v2) eklentisidir.
+
+### Öne Çıkan Özellikler (`v1.1.0`)
+
+- **Yerel Steam Masaüstü Arayüzü + Mağaza/Topluluk:**
+  - Yalnızca Steam Mağaza, Sepet, İstek Listesi ve Topluluk Pazarı sayfalarını değil; aynı zamanda **üst çubuk cüzdan bakiyesi**, **hesap menüsü**, **Ayarlar → Hesap**, **masaüstü / Big Picture bildirimleri** ve **oyun içi Overlay arayüzü** gibi yerel Steam istemci bileşenlerini de TL'ye çevirir. Millennium Ayarları içinde anlık cüzdan dönüşüm önizlemesi sunar.
+- **Varsayılan Olarak Sadece TL:** Fiyatlar varsayılan olarak sade Türk Lirası biçiminde (`689.65 TL`) gösterilir; ayarlardan isteğe bağlı olarak yanında orijinal USD tutarı da açılabilir.
+- **Otomatik Türkçe / İngilizce Arayüz:** Eklenti ayarları Steam istemci diline göre otomatik olarak Türkçe veya İngilizce görüntülenir.
+- **Sıfır FPS Düşüşü ve React Uyumlu Motor:**
+  - LuaJIT backend'i `millennium.start_coroutine` ile arka planda asenkron çalışır (`0 ms` FFI kilidi).
+  - Yalnızca yaprak `Text` düğümlerini `WeakMap` ile güncelleyen motor, **3 ms boyama öncesi mikro bütçe** ve **4 ms `rAF` sınırı** ile akıcı ve titreşimsiz (flash-free) deneyim sağlar.
+- **4 Kaynaklı Kur Yedekleme Zinciri (Telemetri Yok):** `data-api.binance.vision`, `api.binance.com`, `open.er-api.com` ve `api.frankfurter.app` sırasıyla sorgulanır (30 dk kalıcı önbellek, 3 sn zaman aşımı, 60 sn hata bekleme süresi, sıfır izleme/telemetri).
+
+### Kurulum
+
+- **Tek Tıkla:** [Millennium Eklenti Mağazası](https://steambrew.app/plugins) üzerinden **Steam TRY (USD → TL)** eklentisini arayıp kurabilirsiniz.
+- **Manuel:** [GitHub Releases](https://github.com/kspinfps/millennium-steam-try/releases) sayfasından güncel `.star` paketini indirip Millennium eklenti klasörüne atabilirsiniz.
+
+### Önemli Güvenlik Notu (`checkout.steampowered.com`)
+
+Millennium güvenlik politikası gereği ödeme ve kasa sayfalarına (`checkout.steampowered.com`) enjeksiyon yapılması kasıtlı olarak engellenmiştir. Bu nedenle ödeme ekranındaki fiyatlar Steam'in orijinal para biriminde görünmeye devam eder; bu durum beklenen güvenlik davranışıdır.
+
+### Esin ve Lisans
+
+Fiyat biçimlendirme yaklaşımı [ArdaGnsrn/steam-try-chrome](https://github.com/ArdaGnsrn/steam-try-chrome) eklentisinden esinlenilerek Steam masaüstü istemcisi ve Millennium mimarisine uyarlanmıştır. Proje [MIT Lisansı](./LICENSE) ile lisanslanmıştır. © 2026 kspinfps.

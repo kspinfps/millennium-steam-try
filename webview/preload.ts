@@ -2,7 +2,7 @@ import {
   type EngineConfig,
   type ExchangeRateState,
   SteamTryDomEngine,
-} from './converter';
+} from '../shared/converter';
 
 const STEAM_DOMAIN_RE = /(^|\.)(steampowered|steamcommunity)\.com$/i;
 const STORAGE_KEY = 'millennium_steam_try_state_v1';
@@ -46,7 +46,11 @@ function parseFreshCachedState(raw: string | null): ExchangeRateState | null {
   if (ageMs < -300_000 || ageMs > BOOT_CACHE_TTL_MS) {
     return null;
   }
-  return parsed;
+  return {
+    ...parsed,
+    convert_client_ui:
+      typeof parsed.convert_client_ui === 'boolean' ? parsed.convert_client_ui : true,
+  };
 }
 
 function readFreshCachedState(): ExchangeRateState | null {
@@ -132,8 +136,9 @@ export default async function main(): Promise<void> {
       return false;
     }
     engine = new SteamTryDomEngine({
-      document,
+      doc: document,
       root,
+      targetWindow: window,
       config: lastState
         ? stateToEngineConfig(lastState)
         : {
