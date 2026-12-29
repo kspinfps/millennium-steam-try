@@ -6,6 +6,16 @@ A zero-jank [Millennium](https://steambrew.app/) (Starlight v2) plugin that conv
 
 ---
 
+## What's New in v1.2.0
+
+- **Millennium `v3.10.0` compatibility** on an unpatched install: Store and Community pages are converted through a CDP bridge hosted in `SharedJSContext`, so pages need no backend access of their own.
+- **More price formats:** `USD 39.99` and Steam Winter Sale React cards, including CSS-drawn struck-through originals.
+- **Sturdier state handling:** back/forward cache (`bfcache`) restores, system clock skew, and cross-source consensus on suspicious exchange-rate jumps.
+
+Supported Millennium versions: `>= v3.4.0` (verified against `v3.10.0`).
+
+---
+
 ## Features
 
 - **Native Steam Desktop Client UI + WebViews:**
@@ -71,7 +81,14 @@ bun test
 
 **Steam TRY (USD → TL)**, Steam'deki **USD ($)** fiyatlarını ve cüzdan bakiyelerini performans kaybı olmadan anlık döviz kuruyla **Türk Lirası'na (TL)** çeviren [Millennium](https://steambrew.app/) (Starlight v2) eklentisidir.
 
-### Öne Çıkan Özellikler (`v1.1.0`)
+### `v1.2.0` Yenilikleri
+
+- **Millennium `v3.10.0` uyumluluğu:** Yamasız kurulumda Mağaza ve Topluluk sayfaları, `SharedJSContext` üzerinde çalışan CDP köprüsüyle çevrilir.
+- **`USD 39.99` ve Steam Kış İndirimi React kartları** (CSS ile çizilen üstü çizili eski fiyatlar dahil) desteklenir.
+- **Sağlamlaştırmalar:** `bfcache` geri dönüşleri, sistem saati kayması ve şüpheli kur sıçramalarında kaynak konsensüsü.
+- Desteklenen Millennium sürümleri: `>= v3.4.0` (`v3.10.0` ile doğrulanmıştır).
+
+### Öne Çıkan Özellikler
 
 - **Yerel Steam Masaüstü Arayüzü + Mağaza/Topluluk:**
   - Yalnızca Steam Mağaza, Sepet, İstek Listesi ve Topluluk Pazarı sayfalarını değil; aynı zamanda **üst çubuk cüzdan bakiyesi**, **hesap menüsü**, **Ayarlar → Hesap**, **masaüstü / Big Picture bildirimleri** ve **oyun içi Overlay arayüzü** gibi yerel Steam istemci bileşenlerini de TL'ye çevirir. Millennium Ayarları içinde anlık cüzdan dönüşüm önizlemesi sunar.

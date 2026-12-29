@@ -9,10 +9,14 @@ import {
 } from 'millennium';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { convertUsdText, type ExchangeRateState } from '../shared/converter';
-import { startClientUiManager } from './client-ui';
+import { createClientUiManager } from './client-ui';
+import { createWebkitBridge } from './webkit-bridge';
 
 const REFRESH_POLL_INTERVAL_MS = 400;
 const REFRESH_POLL_MAX_ATTEMPTS = 25;
+
+/** Pushes states read by the settings panel to the client UI and WebViews. */
+let publishState: ((state: ExchangeRateState) => void) | null = null;
 
 function detectTurkishSync(): boolean {
   try {
@@ -145,6 +149,9 @@ const SettingsContent = () => {
     }
     try {
       const next = (await backend.get_state()) as ExchangeRateState;
+      if (next && typeof next === 'object') {
+        publishState?.(next);
+      }
       if (mountedRef.current && next && typeof next === 'object') {
         setRateState(next);
         setIsRefreshing(Boolean(next.refreshing));
@@ -215,6 +222,10 @@ const SettingsContent = () => {
 
     try {
       const next = (await backend.request_refresh()) as ExchangeRateState;
+      // Publish even if the panel was closed while the request was in flight.
+      if (next && typeof next === 'object') {
+        publishState?.(next);
+      }
       if (!mountedRef.current) {
         return;
       }
@@ -270,7 +281,7 @@ const SettingsContent = () => {
   let walletConverted: string | null = null;
   try {
     const raw = (window as any).App?.m_CurrentUser?.strAccountBalance;
-    if (typeof raw === 'string' && raw.includes('$')) {
+    if (typeof raw === 'string' && (raw.includes('$') || raw.includes('USD'))) {
       walletUsd = raw.trim();
       if (hasRate) {
         walletConverted = convertUsdText(walletUsd, rateState!.rate, { showUsd: false });
@@ -331,7 +342,7 @@ const SettingsContent = () => {
             description={
               tr
                 ? 'Kapalıyken dolar yazan yerlerde yalnızca Türk Lirası görünür. Açıldığında 19.99$ (689.65 TL) biçiminde gösterir.'
-                : 'When off, only Turkish Lira is shown. When on, prices appear like $19.99 (689.65 TL).'
+                : 'When off, only Turkish Lira is shown. When on, prices appear like 19.99$ (689.65 TL).'
             }
             childrenLayout="inline"
             bottomSeparator="standard"
@@ -426,10 +437,22 @@ const SettingsContent = () => {
 };
 
 export default definePlugin(() => {
-  const cleanupClientUi = startClientUiManager();
+  const webkitBridge = createWebkitBridge();
+  const clientUi = createClientUiManager({
+    onStateChange: (state) => {
+      void webkitBridge.updateState(state);
+    },
+  });
+  const cleanupClientUi = clientUi.start();
+  void webkitBridge.start();
+  publishState = clientUi.applyState;
   return {
     icon: <TryIcon />,
     content: <SettingsContent />,
-    onDismount: cleanupClientUi,
+    onDismount: () => {
+      publishState = null;
+      cleanupClientUi();
+      void webkitBridge.cleanup();
+    },
   };
 });

@@ -87,7 +87,7 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
   afterEach(() => {
     if (win) {
       try {
-        win.dispatchEvent(new win.Event('beforeunload'));
+        win.dispatchEvent(new win.Event('unload'));
       } catch {
         // Ignore teardown errors on partially initialized windows.
       }
@@ -131,7 +131,7 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     expect(doc.getElementById('p')!.textContent).toBe('$19.99');
   });
 
-  test('store.steampowered.com üzerinde sessionStorage önbelleğindeki taze kurla anında dönüşüm yapar', async () => {
+  test('sessionStorage doluyken backend yanıtından önce sahiplik almaz', async () => {
     const w = setupDom('https://store.steampowered.com/app/123');
     doc.body.innerHTML = `<div id="p" class="discount_final_price">$10.00</div>`;
 
@@ -150,10 +150,10 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     };
 
     const mainPromise = main();
-    // Backend cevabı henüz dönmeden rAF ile önbellekten çeviri yapılmalı
     await waitMs(40);
     expect(getStateCalls).toBe(1);
-    expect(doc.getElementById('p')!.textContent).toBe('345.00 TL');
+    expect(doc.documentElement.dataset.steamTryOwner).toBeUndefined();
+    expect(doc.getElementById('p')!.textContent).toBe('$10.00');
 
     resolveBackend(cached);
     await mainPromise;
@@ -240,7 +240,7 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     expect(doc.getElementById('cold')!.textContent).toBe('345.00 TL');
   });
 
-  test('beforeunload olayı engine i kapatır, DOM u geri yükler ve dinleyicileri temizler', async () => {
+  test('unload olayı engine i kapatır, DOM u geri yükler ve dinleyicileri temizler', async () => {
     const w = setupDom('https://steamcommunity.com/market/');
     doc.body.innerHTML = `<div id="m" class="discount_final_price">$10.00</div>`;
 
@@ -259,7 +259,8 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     expect(doc.getElementById('m')!.textContent).toBe('10.00$ (345.00 TL)');
     expect(doc.getElementById(STYLE_ELEMENT_ID)).not.toBeNull();
 
-    w.dispatchEvent(new w.Event('beforeunload'));
+    w.dispatchEvent(new w.Event('unload'));
+    expect(doc.documentElement.dataset.steamTryOwner).toBeUndefined();
 
     expect(doc.getElementById('m')!.textContent).toBe('$10.00');
     expect(doc.getElementById('m')!.classList.contains(STEAM_TRY_CLASS)).toBe(false);
@@ -273,7 +274,7 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     expect(getStateCalls).toBe(1);
   });
 
-  test('sessionStorage boşken localStorage daki taze kurla t = 0 ms anında dönüşüm yapar', async () => {
+  test('backend yanıtını bekler ve iki depoyu günceller', async () => {
     const w = setupDom('https://store.steampowered.com/app/570');
     doc.body.innerHTML = `<div id="p" class="discount_final_price">$10.00</div>`;
 
@@ -286,7 +287,7 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     });
     w.localStorage.setItem(STORAGE_KEY, JSON.stringify(cached));
 
-    // rAF callback'lerini hiç çalıştırmadan t = 0 ms senkron dönüşümü doğrula
+    // Backend yanıtından önce rAF olmadan da sahiplik alınmamalı.
     const g = globalThis as unknown as Record<string, unknown>;
     g.requestAnimationFrame = () => 1;
     g.cancelAnimationFrame = () => {};
@@ -304,8 +305,8 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
 
     const mainPromise = main();
 
-    // Hiç await / timer / rAF olmadan t = 0 ms anında fiyat TL'ye dönmüş olmalı
-    expect(doc.getElementById('p')!.textContent).toBe('345.00 TL');
+    expect(doc.getElementById('p')!.textContent).toBe('$10.00');
+    expect(doc.documentElement.dataset.steamTryOwner).toBeUndefined();
     expect(getStateCalls).toBe(1);
 
     // Arka plandaki backend yanıtı güncel kurla gelince hem DOM hem iki depo güncellenmeli
@@ -348,6 +349,10 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
 
     const mainPromise = main();
 
+    resolveBackend(cached);
+    await mainPromise;
+    expect(doc.documentElement.dataset.steamTryOwner).toBe('webkit-preload');
+
     // DOMContentLoaded hiç tetiklenmeden <body> ve fiyat düğümü parse edilip ekleniyor
     const body = doc.createElement('body');
     body.innerHTML = `<div id="early-price" class="discount_final_price">$10.00</div>`;
@@ -356,9 +361,6 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     await waitMs(15);
 
     expect(doc.getElementById('early-price')!.textContent).toBe('345.00 TL');
-
-    resolveBackend(cached);
-    await mainPromise;
   });
 
   test('convert_client_ui: false iken webview mağaza dönüşümü çalışmaya devam eder, enabled: false iken durur', async () => {
@@ -388,5 +390,90 @@ describe('webview/preload main() yaşam döngüsü testleri', () => {
     w.dispatchEvent(new w.Event('focus'));
     await waitMs(30);
     expect(doc.getElementById('p')!.textContent).toBe('$10.00');
+  });
+  for (const url of ['https://checkout.steampowered.com/', 'https://sub.checkout.steampowered.com/', 'http://store.steampowered.com/']) {
+    test('preload ignores ' + url, async () => {
+      setupDom(url);
+      let calls = 0;
+      (globalThis as any).backend = { get_state: async () => { calls++; return makeState(); } };
+      await main();
+      expect(calls).toBe(0);
+      expect(doc.documentElement.dataset.steamTryOwner).toBeUndefined();
+    });
+  }
+
+  test('bfcache ignores the previous generation of backend requests', async () => {
+    const w = setupDom('https://store.steampowered.com/');
+    doc.body.textContent = '$10.00';
+    let resolve!: (state: ExchangeRateState) => void;
+    (globalThis as any).backend = { get_state: () => new Promise(done => { resolve = done; }) };
+    const first = main();
+    w.dispatchEvent(Object.assign(new w.Event('pagehide'), { persisted: true }));
+    (globalThis as any).backend = { get_state: async () => makeState({ rate: 2 }) };
+    w.dispatchEvent(Object.assign(new w.Event('pageshow'), { persisted: true }));
+    await waitUntil(() => doc.body.textContent === '20.00 TL');
+    resolve(makeState({ rate: 1 }));
+    await first;
+    expect(doc.body.textContent).toBe('20.00 TL');
+  });
+
+  for (const stage of ['initial', 'pending', 'active', 'suspended']) {
+    test('CDP takes precedence while preload is ' + stage, async () => {
+      const w = setupDom('https://store.steampowered.com/');
+      const root = doc.documentElement;
+      doc.body.textContent = '$10.00';
+      let calls = 0;
+      let resolve!: (state: ExchangeRateState) => void;
+      (globalThis as any).backend = { get_state: () => {
+        calls++;
+        return new Promise<ExchangeRateState>(done => { resolve = done; });
+      } };
+      if (stage === 'initial') root.dataset.steamTryOwner = 'cdp-bridge';
+      const pending = main();
+      if (stage === 'pending') root.dataset.steamTryOwner = 'cdp-bridge';
+      if (stage !== 'initial') resolve(makeState());
+      await pending;
+      if (stage === 'active' || stage === 'suspended') {
+        expect(doc.body.textContent).toBe('345.00 TL');
+        if (stage === 'suspended') w.dispatchEvent(Object.assign(new w.Event('pagehide'), { persisted: true }));
+        root.dataset.steamTryOwner = 'cdp-bridge';
+        if (stage === 'suspended') w.dispatchEvent(Object.assign(new w.Event('pageshow'), { persisted: true }));
+        await waitMs(20);
+      }
+      w.dispatchEvent(new w.Event('focus'));
+      expect(calls).toBe(stage === 'initial' ? 0 : 1);
+      expect(root.dataset.steamTryOwner).toBe('cdp-bridge');
+      expect(doc.body.textContent).toBe('$10.00');
+    });
+  }
+
+  test('failed backend leaves cached prices and ownership untouched', async () => {
+    const w = setupDom('https://store.steampowered.com/');
+    w.localStorage.setItem(STORAGE_KEY, JSON.stringify(makeState()));
+    doc.body.textContent = '$10.00';
+    (globalThis as any).backend = { get_state: async () => { throw Error('offline'); } };
+    await main();
+    expect(doc.body.textContent).toBe('$10.00');
+    expect(doc.documentElement.dataset.steamTryOwner).toBeUndefined();
+  });
+
+  test('bfcache pauses polling, resumes once, then releases ownership on final pagehide', async () => {
+    const w = setupDom('https://store.steampowered.com/');
+    doc.body.textContent = '$10.00';
+    let calls = 0;
+    (globalThis as any).backend = { get_state: async () => makeState({ rate: ++calls }) };
+    await main();
+    expect(doc.body.textContent).toBe('10.00 TL');
+    w.dispatchEvent(Object.assign(new w.Event('pagehide'), { persisted: true }));
+    w.dispatchEvent(new w.Event('focus'));
+    expect(calls).toBe(1);
+    w.dispatchEvent(Object.assign(new w.Event('pageshow'), { persisted: true }));
+    await waitUntil(() => doc.body.textContent === '20.00 TL');
+    expect(doc.body.textContent).toBe('20.00 TL');
+    w.dispatchEvent(new w.Event('pagehide'));
+    w.dispatchEvent(new w.Event('focus'));
+    expect(calls).toBe(2);
+    expect(doc.body.textContent).toBe('$10.00');
+    expect(doc.documentElement.dataset.steamTryOwner).toBeUndefined();
   });
 });

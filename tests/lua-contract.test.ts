@@ -16,6 +16,15 @@ function getStarlightBin(): string {
 }
 
 describe('Starlight FFI & Lua Backend Kontratı', () => {
+  test('refresh never falls back to inline HTTP on the main Lua thread', () => {
+    const lua = readProjectFile('backend/exchange_rate.lua');
+    const refresh = lua.match(/function M\.trigger_refresh\(force\)([\s\S]*?)\nend/)![1];
+    expect(refresh).not.toContain('http.get');
+    expect(refresh).toMatch(/if type\(millennium\.start_coroutine\) == "function" then\s+local co = coroutine\.create\(run\)\s+active_worker_co = co\s+local ok, started = pcall\(millennium\.start_coroutine, co\)\s+if ok and started ~= false then return true end\s+active_worker_co = nil\s+end/);
+    expect(refresh).toMatch(/local ok_co, running, is_main = pcall\(coroutine\.running\)\s+if ok_co and running ~= nil and not is_main then\s+run\(\)\s+return true\s+end\s+finish_refresh\(my_gen, "Coroutine scheduler unavailable"\)\s+return false\s*$/);
+    expect(refresh.match(/^\s*run\(\)/gm)).toHaveLength(1);
+  });
+
   test('.millennium/types/backend/index.d.ts gerekli FFI fonksiyonlarını ve ExchangeRateState alanlarını içerir', () => {
     const dtsPath = join(ROOT_DIR, '.millennium/types/backend/index.d.ts');
     expect(existsSync(dtsPath)).toBe(true);
@@ -54,9 +63,8 @@ describe('Starlight FFI & Lua Backend Kontratı', () => {
     expect(existsSync(join(ROOT_DIR, 'backend/types.lua'))).toBe(false);
     expect(existsSync(join(ROOT_DIR, 'lua-types/ambient.lua'))).toBe(true);
 
-    // json kullanımı (cjson yasak)
-    expect(exchangeLua).toContain('require("json")');
-    expect(exchangeLua).not.toContain('cjson');
+    expect(exchangeLua).toMatch(/pcall\(require, "json"\)\s+if not ok_json then\s+ok_json, json_mod = pcall\(require, "cjson"\)/);
+    expect(exchangeLua).toContain('pcall(json_mod.decode, res.body)');
     expect(mainLua).not.toContain('cjson');
 
     // Non-blocking coroutine kullanımı ve GC anchor
@@ -90,7 +98,7 @@ describe('Starlight FFI & Lua Backend Kontratı', () => {
     expect(exchangeLua).toContain('timeout = HTTP_TIMEOUT_SECONDS');
     expect(exchangeLua).toContain('HTTP_USER_AGENT');
     expect(exchangeLua).toContain('user_agent = HTTP_USER_AGENT');
-    expect(exchangeLua).toContain('Millennium-Steam-TRY/1.1.0');
+    expect(exchangeLua).toContain('Millennium-Steam-TRY/1.2.0');
 
     // convert_client_ui state, snapshot, init ve on_change desteği
     expect(exchangeLua).toContain('convert_client_ui = true');
@@ -99,14 +107,41 @@ describe('Starlight FFI & Lua Backend Kontratı', () => {
     expect(exchangeLua).toContain('elseif key == "convert_client_ui" then');
   });
 
-  test('millennium.toml [plugin] altındaki ilk 5 satırda id ve v1.1.0 sürümünü içerir', () => {
+  test('millennium.toml [plugin] altındaki ilk 5 satırda id ve v1.2.0 sürümünü içerir', () => {
+    expect(readProjectFile('millennium.toml')).not.toMatch(/^\s*\[patches\]/m);
     const tomlLines = readProjectFile('millennium.toml').split(/\r?\n/);
     const pluginHeaderIdx = tomlLines.findIndex((line) => line.trim() === '[plugin]');
     expect(pluginHeaderIdx).toBeGreaterThanOrEqual(0);
 
     const firstFivePluginLines = tomlLines.slice(pluginHeaderIdx + 1, pluginHeaderIdx + 6);
     expect(firstFivePluginLines).toContain('id = "com.kspinfps.steam-try"');
-    expect(firstFivePluginLines).toContain('version = "1.1.0"');
+    expect(firstFivePluginLines).toContain('version = "1.2.0"');
+  });
+
+  test('boolean compatibility, refresh generations, watchdog and clock skew', () => {
+    const lua = readProjectFile('backend/exchange_rate.lua');
+    expect(lua).toContain('val == true or val == "true" or val == 1 or val == "1"');
+    expect(lua).toContain('val == false or val == "false" or val == 0 or val == "0"');
+    expect(lua).toContain('return default');
+    expect(lua).toContain('REFRESH_WATCHDOG_SECONDS = 30');
+    expect(lua).toContain('now - refresh_started_at >= REFRESH_WATCHDOG_SECONDS');
+    expect(lua).toContain('refresh_gen = refresh_gen + 1');
+    expect(lua.match(/if my_gen ~= refresh_gen then return end/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(lua).toContain('CLOCK_SKEW_TOLERANCE = 300');
+    for (const timestamp of ['state.updated_at', 'state.last_attempt_at', 'refresh_started_at']) {
+      expect(lua).toContain(timestamp + ' > now + CLOCK_SKEW_TOLERANCE');
+    }
+    expect(lua).toContain('cached_ts > os.time() + CLOCK_SKEW_TOLERANCE and 0');
+  });
+
+  test('recent outliers require agreement from independent providers', () => {
+    const lua = readProjectFile('backend/exchange_rate.lua');
+    expect(lua).toContain('age >= 0 and age < 86400');
+    expect(lua).toContain('math.abs(rate - state.rate) / state.rate > 0.25');
+    expect(lua.match(/family = "binance"/g)).toHaveLength(2);
+    expect(lua).toContain('src.family ~= candidate.family');
+    expect(lua).toContain('math.abs(rate - candidate.rate) / candidate.rate <= 0.10');
+    expect(lua).toContain('family = src.family');
   });
 
   test('release .star paketi starlight verify ile doğrulanır (temiz klon uyumlu)', () => {

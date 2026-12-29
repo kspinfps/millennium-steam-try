@@ -111,10 +111,13 @@ export const INTEGER_PRICE_CONTAINER_SELECTOR = [
 ].join(', ');
 
 const PURE_PRICE_RE =
-  /^\s*[-+(]?\s*(?:US)?\$\s*\d[\d,]*(?:\.\d{2})?(?:\s*USD)?\s*[)]?\s*$/;
+  /^\s*[-+(]?\s*(?:(?:US)?\$\s*\d[\d,]*(?:\.\d{2})?(?:\s*USD)?|USD[ \t\u00a0\u202f\u2009]+(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?)\s*[)]?\s*$/;
+
+const FOREIGN_CURRENCY_PREFIX_RE =
+  /\b(?:CAD|AUD|NZD|HKD|SGD|TWD|MXN|CLP|COP|ARS|UYU|BRL|BZD|FJD|JMD|TTD|XCD)[ \t\u00a0\u202f\u2009]+$/i;
 
 const FOREIGN_CURRENCY_SUFFIX_RE =
-  /^[ \t\u00a0]*(?:CAD|AUD|NZD|HKD|SGD|TWD|MXN|CLP|COP|ARS|UYU|BRL|BZD|FJD|JMD|TTD|XCD)\b/i;
+  /^[ \t\u00a0\u202f\u2009]*(?:CAD|AUD|NZD|HKD|SGD|TWD|MXN|CLP|COP|ARS|UYU|BRL|BZD|FJD|JMD|TTD|XCD)\b/i;
 
 /**
  * Matches USD amounts such as:
@@ -126,13 +129,17 @@ const FOREIGN_CURRENCY_SUFFIX_RE =
  * and rejects malformed decimals/trailing identifiers (e.g. $10.5, $10.999, $10M).
  */
 const USD_PRICE_RE =
-  /(?<![A-Za-z$])(?:US)?\$[ \t\u00a0]*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?:([ \t\u00a0]*USD\b)|(?!(?:\.\d|\d|,\d|[A-Za-z])))/g;
+  /(?<![A-Za-z$])(?:US)?\$[ \t\u00a0\u202f\u2009]*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?:([ \t\u00a0\u202f\u2009]*USD\b)|(?!(?:\.\d|\d|,\d|[A-Za-z])))|(?<![A-Za-z$])USD[ \t\u00a0\u202f\u2009]+(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?(?![\d.,A-Za-z])/g;
 
 function nowMs(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
     return performance.now();
   }
   return Date.now();
+}
+
+export function hasPriceMarker(text: string): boolean {
+  return text.includes('$') || text.includes('USD');
 }
 
 export function isPurePriceExpression(text: string): boolean {
@@ -161,7 +168,7 @@ export function convertUsdText(
   rate: number,
   options: ConvertOptions,
 ): string | null {
-  if (!text || !text.includes('$') || !Number.isFinite(rate) || rate <= 0) {
+  if (!text || !hasPriceMarker(text) || !Number.isFinite(rate) || rate <= 0) {
     return null;
   }
 
@@ -176,12 +183,19 @@ export function convertUsdText(
     USD_PRICE_RE,
     (
       match: string,
-      intPart: string,
+      intPart: string | undefined,
       decPart: string | undefined,
       usdSuffix: string | undefined,
+      prefixInt: string | undefined,
+      prefixCents: string | undefined,
       offset: number,
       fullText: string,
     ): string => {
+      if (prefixInt !== undefined) {
+        intPart = prefixInt;
+        decPart = prefixCents ? '.' + prefixCents : undefined;
+      }
+      if (intPart === undefined) return match;
       const hasDecimal = Boolean(decPart);
       const hasUsdSuffix = Boolean(usdSuffix);
 
@@ -189,11 +203,9 @@ export function convertUsdText(
         return match;
       }
 
-      if (!hasUsdSuffix) {
-        const trailing = fullText.slice(offset + match.length);
-        if (FOREIGN_CURRENCY_SUFFIX_RE.test(trailing)) {
-          return match;
-        }
+      if (FOREIGN_CURRENCY_PREFIX_RE.test(fullText.slice(0, offset)) ||
+          FOREIGN_CURRENCY_SUFFIX_RE.test(fullText.slice(offset + match.length))) {
+        return match;
       }
 
       const numericRaw = `${intPart.replace(/,/g, '')}${decPart ?? ''}`;
@@ -249,15 +261,43 @@ export function isExcludedElement(el: Element | null): boolean {
   return false;
 }
 
-export function isOriginalPriceNode(el: Element | null): boolean {
-  if (!el || typeof el.closest !== 'function') {
-    return false;
-  }
+export function isOriginalPriceNode(
+  el: Element | null,
+  win?: Window | typeof globalThis,
+): boolean {
+  if (!el) return false;
   try {
-    return el.closest(ORIGINAL_PRICE_SELECTOR) !== null;
+    if (el.closest?.(ORIGINAL_PRICE_SELECTOR)) return true;
   } catch {
-    return false;
+    // Fall through when the selector engine is unavailable.
   }
+
+  const view = win ?? el.ownerDocument?.defaultView ?? globalThis;
+  if (typeof view.getComputedStyle !== 'function') return false;
+  let cur: Element | null = el;
+  for (let depth = 0; cur && depth <= 2; depth++, cur = cur.parentElement) {
+    const text = cur.textContent ?? '';
+    USD_PRICE_RE.lastIndex = 0;
+    if (USD_PRICE_RE.test(text) && USD_PRICE_RE.test(text)) break;
+    try {
+      if (view.getComputedStyle(cur).textDecorationLine?.includes('line-through')) {
+        return true;
+      }
+      for (const selector of ['::before', '::after']) {
+        const pseudo = view.getComputedStyle(cur, selector);
+        if ((pseudo.content === '""' || pseudo.content === "''") && pseudo.position === 'absolute') {
+          const height = parseFloat(pseudo.height);
+          if (parseFloat(pseudo.borderBottomWidth) > 0 || parseFloat(pseudo.borderTopWidth) > 0 ||
+              (height > 0 && height <= 4)) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      // Some DOM implementations cannot inspect pseudo-elements.
+    }
+  }
+  return false;
 }
 
 export function isIntegerPriceContainer(el: Element | null): boolean {
@@ -299,6 +339,7 @@ export class SteamTryDomEngine {
   private config: EngineConfig;
   private observer: MutationObserver | null = null;
   private rafId: number | null = null;
+  private hiddenTimerId: number | null = null;
   private syncResetRafId: number | null = null;
   private syncBudgetUsedMs = 0;
   private syncBudgetWindowStartMs = 0;
@@ -374,6 +415,7 @@ export class SteamTryDomEngine {
       return;
     }
     this.started = true;
+    this.doc.addEventListener('visibilitychange', this.onVisibilityChange);
 
     this.syncStyleTag();
     this.attachObserver();
@@ -523,10 +565,7 @@ export class SteamTryDomEngine {
   }
 
   public flushSync(): void {
-    if (this.rafId !== null) {
-      this.cancelFrame(this.rafId);
-      this.rafId = null;
-    }
+    this.cancelScheduledFlush();
     while (!this.flushBudget(Number.POSITIVE_INFINITY)) {
       // Drain completely.
     }
@@ -571,7 +610,7 @@ export class SteamTryDomEngine {
           !parent ||
           this.isElementExcluded(parent) ||
           !this.isTextNodeAllowed(textNode, parent) ||
-          (this.config.showOriginalUsd && isOriginalPriceNode(parent))
+          (this.config.showOriginalUsd && isOriginalPriceNode(parent, this.win))
         ) {
           this.restoreTextNode(textNode, entry);
           this.nodeState.delete(textNode);
@@ -613,32 +652,31 @@ export class SteamTryDomEngine {
     }
   }
 
-  public dispose(): void {
+  public resume(): void {
+    if (!this.disposed) return;
+    this.disposed = false;
+    this.start();
+  }
+
+  public dispose(preserveRendered = false): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
     this.started = false;
+    this.doc.removeEventListener('visibilitychange', this.onVisibilityChange);
 
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
     }
 
-    if (this.rafId !== null) {
-      this.cancelFrame(this.rafId);
-      this.rafId = null;
-    }
-
-    if (this.syncResetRafId !== null) {
-      this.cancelFrame(this.syncResetRafId);
-      this.syncResetRafId = null;
-    }
-    this.syncResetScheduled = false;
+    this.cancelSyncBudgetReset();
     this.syncBudgetUsedMs = 0;
     this.syncBudgetWindowStartMs = 0;
 
     this.clearPendingQueue();
+    if (preserveRendered) return;
     this.restoreAll();
 
     this.trackedRefs?.clear();
@@ -772,7 +810,7 @@ export class SteamTryDomEngine {
           if (entry && value === entry.lastRendered) {
             continue;
           }
-          if (!entry && !value.includes('$')) {
+          if (!entry && !hasPriceMarker(value)) {
             continue;
           }
 
@@ -785,7 +823,7 @@ export class SteamTryDomEngine {
             if (node.nodeType === NODE_TYPE_TEXT) {
               const textNode = node as Text;
               const value = textNode.nodeValue ?? '';
-              if (value.includes('$') || this.nodeState.has(textNode)) {
+              if (hasPriceMarker(value) || this.nodeState.has(textNode)) {
                 this.enqueueNode(textNode);
                 enqueued = true;
               }
@@ -825,10 +863,39 @@ export class SteamTryDomEngine {
   private clearPendingQueue(): void {
     this.pendingNodes.clear();
     this.activeWalker = null;
+    this.cancelScheduledFlush();
+  }
+
+  private cancelScheduledFlush(): void {
+    if (this.hiddenTimerId !== null) {
+      this.win.clearTimeout(this.hiddenTimerId);
+      this.hiddenTimerId = null;
+    }
     if (this.rafId !== null) {
       this.cancelFrame(this.rafId);
       this.rafId = null;
     }
+  }
+
+  private isHidden(): boolean {
+    return this.doc.hidden === true || this.doc.visibilityState === 'hidden';
+  }
+
+  private readonly onVisibilityChange = (): void => {
+    if (this.isHidden()) {
+      this.cancelSyncBudgetReset();
+      if (this.rafId === null) return;
+    } else if (this.hiddenTimerId === null) return;
+    this.cancelScheduledFlush();
+    if (this.getPendingCount()) this.scheduleFlush();
+  };
+
+  private cancelSyncBudgetReset(): void {
+    if (this.syncResetRafId !== null) {
+      this.cancelFrame(this.syncResetRafId);
+      this.syncResetRafId = null;
+    }
+    this.syncResetScheduled = false;
   }
 
   private resetSyncBudgetWindow(timestamp: number = nowMs()): void {
@@ -840,6 +907,7 @@ export class SteamTryDomEngine {
     if (
       this.disposed ||
       this.syncResetScheduled ||
+      this.isHidden() ||
       this.rafId !== null ||
       this.syncBudgetMs <= 0
     ) {
@@ -894,23 +962,26 @@ export class SteamTryDomEngine {
   }
 
   private scheduleFlush(): void {
-    if (this.disposed || this.rafId !== null) {
+    if (this.disposed || this.rafId !== null || this.hiddenTimerId !== null) {
+      return;
+    }
+
+    const run = () => {
+      this.rafId = null;
+      this.hiddenTimerId = null;
+      this.resetSyncBudgetWindow();
+      if (!this.disposed && !this.flushBudget(this.frameBudgetMs)) {
+        this.scheduleFlush();
+      }
+    };
+    if (this.isHidden()) {
+      this.hiddenTimerId = this.win.setTimeout(run, 50);
       return;
     }
 
     const raf = this.getRequestFrameBinding();
     if (raf) {
-      this.rafId = raf.fn.call(raf.host, () => {
-        this.rafId = null;
-        this.resetSyncBudgetWindow();
-        if (this.disposed) {
-          return;
-        }
-        const finished = this.flushBudget(this.frameBudgetMs);
-        if (!finished && !this.disposed) {
-          this.scheduleFlush();
-        }
-      });
+      this.rafId = raf.fn.call(raf.host, run);
     } else {
       this.flushSync();
     }
@@ -931,7 +1002,7 @@ export class SteamTryDomEngine {
     }
 
     const existing = this.nodeState.get(textNode);
-    if (!existing && !currentValue.includes('$')) {
+    if (!existing && !hasPriceMarker(currentValue)) {
       return;
     }
 
@@ -940,7 +1011,7 @@ export class SteamTryDomEngine {
       !parent ||
       this.isElementExcluded(parent) ||
       !this.isTextNodeAllowed(textNode, parent) ||
-      (this.config.showOriginalUsd && isOriginalPriceNode(parent))
+      (this.config.showOriginalUsd && isOriginalPriceNode(parent, this.win))
     ) {
       if (existing) {
         this.restoreTextNode(textNode, existing);
@@ -954,7 +1025,7 @@ export class SteamTryDomEngine {
         return;
       }
       // React / Steam dynamically replaced the node text.
-      if (!currentValue.includes('$')) {
+      if (!hasPriceMarker(currentValue)) {
         if (existing.styledElement) {
           this.detachStyledElement(existing.styledElement, textNode);
           existing.styledElement = null;

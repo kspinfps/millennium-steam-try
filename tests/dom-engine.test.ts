@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
+import { checkHiddenTab } from './hidden-tab';
 import {
   DEFAULT_SYNC_BUDGET_MS,
   STEAM_TRY_CLASS,
@@ -37,6 +38,16 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
       win,
     ) as unknown as typeof cancelAnimationFrame;
   });
+
+  for (const scenario of ['drain', 'switch'] as const) {
+    test('hidden tab without animation frames: ' + scenario, () => {
+      checkHiddenTab(win, () => {
+        engine = new SteamTryDomEngine({ doc, config: { rate: 10 } });
+        engine.start();
+        return engine;
+      }, scenario);
+    });
+  }
 
   afterEach(() => {
     if (engine) {
@@ -547,4 +558,19 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
     expect(doc.getElementById('spa-price')!.textContent).toBe('690.00 TL');
     expect(engine.getPendingCount()).toBe(0);
   });
+  for (const pseudo of ['::before', '::after']) {
+    test('showOriginalUsd follows an absolute strike drawn by ' + pseudo, () => {
+      doc.body.innerHTML = '<span>$10.00</span>';
+      win.getComputedStyle = ((el, selector) => selector === pseudo
+        ? { content: '""', position: 'absolute', borderTopWidth: '1px' } : {}) as typeof win.getComputedStyle;
+      engine = new SteamTryDomEngine({ doc, targetWindow: doc.defaultView!,
+        config: { rate: RATE, enabled: true, showOriginalUsd: true } });
+      engine.start();
+      for (const showOriginalUsd of [true, false, true]) {
+        engine.updateConfig({ showOriginalUsd });
+        engine.flushSync();
+        expect(doc.body.textContent).toBe(showOriginalUsd ? '$10.00' : '345.00 TL');
+      }
+    });
+  }
 });

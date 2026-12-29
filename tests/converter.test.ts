@@ -135,3 +135,24 @@ describe('convertUsdText — kenar durumlar', () => {
     ).toBeNull();
   });
 });
+
+test('USD prefix, narrow spaces and winter sale', () => {
+  const options = { showUsd: false };
+  expect(convertUsdText('USD 39.99', 10, options)).toBe('399.90 TL');
+  expect(convertUsdText('$49.99 $39.99 USD', 10, options)).toBe('499.90 TL 399.90 TL');
+  for (const space of ['\u202f', '\u2009']) {
+    expect(convertUsdText('$19.99' + space + 'USD', 10, options)).toBe('199.90 TL');
+  }
+});
+
+test('foreign currencies remain unchanged even in integer price containers', () => {
+  const options = { showUsd: false, allowIntegerPrices: true };
+  for (const code of 'CAD AUD NZD HKD SGD TWD MXN CLP COP ARS UYU BRL BZD FJD JMD TTD XCD'.split(' ')) {
+    for (const input of [code + ' $10', code + ' $10.99', '$10 ' + code, '$10.99 ' + code]) {
+      expect(convertUsdText(input, 10, options)).toBeNull();
+    }
+  }
+  for (const input of ['USDT 39.99', 'AUD 39.99', 'CA$10', 'cad $10']) {
+    expect(convertUsdText(input, 10, options)).toBeNull();
+  }
+});

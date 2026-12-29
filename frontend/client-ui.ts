@@ -53,6 +53,8 @@ export interface ClientUiDeps {
   clearInterval?: (id: unknown) => void;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (id: unknown) => void;
+  /** Fired with the effective state after every backend read or config change. */
+  onStateChange?: (state: ExchangeRateState) => void;
 }
 
 export interface ClientUiManager {
@@ -60,6 +62,8 @@ export interface ClientUiManager {
   cleanup(): void;
   handlePopup(ctx: any): void;
   refreshState(): Promise<void>;
+  /** Applies a state fetched elsewhere (settings panel) without waiting for a poll. */
+  applyState(next: ExchangeRateState): void;
   isCompositeShell(name: string, title: string): boolean;
   engines: Map<Window, ClientUiEngine>;
 }
@@ -133,6 +137,8 @@ export function createClientUiManager(deps: ClientUiDeps = {}): ClientUiManager 
   let unsubUser: Unsub;
   let refreshTimer: unknown = null;
   let coldTimer: unknown = null;
+  let followUpTimer: unknown = null;
+  let followUpCount = 0;
   let syncInFlight = false;
   let focusHandler: (() => void) | null = null;
   let unloadHandler: (() => void) | null = null;
@@ -177,6 +183,27 @@ export function createClientUiManager(deps: ClientUiDeps = {}): ClientUiManager 
     if (typeof next.convert_client_ui === 'boolean') convertClientUi = next.convert_client_ui;
   };
 
+  const emitState = (): void => {
+    if (disposed || !deps.onStateChange) return;
+    try {
+      deps.onStateChange({
+        rate: 0,
+        updated_at: 0,
+        source: '',
+        refreshing: false,
+        error: '',
+        rev: 0,
+        ...state,
+        enabled,
+        show_usd: showUsd,
+        show_original_usd: showOriginalUsd,
+        convert_client_ui: convertClientUi,
+      });
+    } catch {
+      /* a listener must never break the client UI */
+    }
+  };
+
   const getStateFn =
     deps.getState ??
     (async () => {
@@ -190,12 +217,39 @@ export function createClientUiManager(deps: ClientUiDeps = {}): ClientUiManager 
     try {
       const next = await getStateFn();
       if (disposed) return;
+      if (!next) return;
       adoptState(next);
       applyConfigAll();
+      emitState();
     } catch {
       /* backend not ready */
     } finally {
       syncInFlight = false;
+    }
+  };
+
+  // A backend refresh finishes asynchronously: pick its result up even if the
+  // settings panel that requested it has been closed.
+  const scheduleFollowUp = (): void => {
+    if (disposed || followUpTimer !== null || followUpCount >= COLD_START_MAX_RETRIES) return;
+    followUpTimer = _setTimeout(() => {
+      followUpTimer = null;
+      followUpCount += 1;
+      void refreshState().then(() => {
+        if (state?.refreshing) scheduleFollowUp();
+      });
+    }, COLD_START_RETRY_MS * 2);
+  };
+
+  const applyState = (next: ExchangeRateState): void => {
+    if (disposed || !next || typeof next !== 'object') return;
+    adoptState(next);
+    applyConfigAll();
+    emitState();
+    if (next.refreshing) {
+      scheduleFollowUp();
+    } else {
+      followUpCount = 0;
     }
   };
 
@@ -353,8 +407,10 @@ export function createClientUiManager(deps: ClientUiDeps = {}): ClientUiManager 
     disposed = true;
     if (refreshTimer !== null) _clearInterval(refreshTimer);
     if (coldTimer !== null) _clearTimeout(coldTimer);
+    if (followUpTimer !== null) _clearTimeout(followUpTimer);
     refreshTimer = null;
     coldTimer = null;
+    followUpTimer = null;
     try {
       if (typeof unsubConfig === 'function') unsubConfig();
     } catch {
@@ -479,9 +535,10 @@ export function createClientUiManager(deps: ClientUiDeps = {}): ClientUiManager 
         return;
     }
     applyConfigAll();
+    emitState();
   }
 
-  return { start, cleanup, handlePopup, refreshState, isCompositeShell, engines };
+  return { start, cleanup, handlePopup, refreshState, applyState, isCompositeShell, engines };
 }
 
 export function startClientUiManager(): () => void {

@@ -3,6 +3,7 @@ import { Window } from 'happy-dom';
 import type { ExchangeRateState } from '../shared/converter';
 
 mock.module('millennium', () => ({
+  MillenniumChromeDevToolsProtocol: class {},
   classMapList: [],
   Millennium: {},
   subscribePluginConfig: () => () => {},

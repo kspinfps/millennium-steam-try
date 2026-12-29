@@ -7,10 +7,11 @@ import {
 const STEAM_DOMAIN_RE = /(^|\.)(steampowered|steamcommunity)\.com$/i;
 const STORAGE_KEY = 'millennium_steam_try_state_v1';
 const BOOT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const VISIBLE_POLL_INTERVAL_MS = 2000;
+const VISIBLE_POLL_INTERVAL_MS = 30000;
 const COLD_RETRY_DELAY_MS = 400;
 const MAX_COLD_RETRIES = 12;
 
+let warnedBackendUnavailable = false;
 let activeCleanup: (() => void) | null = null;
 
 function isValidState(value: unknown): value is ExchangeRateState {
@@ -87,26 +88,13 @@ function writeCachedState(state: ExchangeRateState): void {
   }
 }
 
-function hasStateChanged(
-  prev: ExchangeRateState | null,
-  next: ExchangeRateState,
-): boolean {
-  if (!prev) {
-    return true;
-  }
-  return (
-    prev.rev !== next.rev ||
-    prev.rate !== next.rate ||
-    prev.enabled !== next.enabled ||
-    prev.show_usd !== next.show_usd ||
-    prev.show_original_usd !== next.show_original_usd
-  );
-}
-
 export default async function main(): Promise<void> {
   if (
     typeof window === 'undefined' ||
     typeof document === 'undefined' ||
+    document.documentElement?.dataset.steamTryOwner === 'cdp-bridge' ||
+    window.location.protocol !== 'https:' ||
+    /(^|\.)checkout\.steampowered\.com$/i.test(window.location.hostname) ||
     !STEAM_DOMAIN_RE.test(window.location.hostname)
   ) {
     return;
@@ -118,38 +106,53 @@ export default async function main(): Promise<void> {
   }
 
   let disposed = false;
+  let generation = 0;
+  let ownerObserver: MutationObserver | null = null;
   let syncInFlight = false;
   let coldRetryCount = 0;
   let coldRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pollInterval: ReturnType<typeof setInterval> | null = null;
   let engine: SteamTryDomEngine | null = null;
 
-  const cachedState = readFreshCachedState();
-  let lastState: ExchangeRateState | null = cachedState;
+  let suspended = false;
+  let ownsRoot = false;
+  let lastState: ExchangeRateState | null = null;
 
-  const ensureEngineStarted = (): boolean => {
-    if (disposed || engine) {
-      return Boolean(engine);
-    }
-    const root = document.body ?? document.documentElement;
-    if (!root) {
+  const canContinue = (): boolean => {
+    if (disposed || suspended) return false;
+    const owner = document.documentElement?.dataset.steamTryOwner;
+    if ((ownsRoot || owner) && owner !== 'webkit-preload') {
+      cleanup();
       return false;
     }
-    engine = new SteamTryDomEngine({
-      doc: document,
-      root,
-      targetWindow: window,
-      config: lastState
-        ? stateToEngineConfig(lastState)
-        : {
-            rate: 0,
-            enabled: true,
-            showUsd: false,
-            showOriginalUsd: false,
-          },
-    });
-    engine.start();
     return true;
+  };
+
+  const apply = (): void => {
+    if (!canContinue() || !lastState) return;
+    const root = document.documentElement;
+    if (!root) {
+      document.addEventListener('DOMContentLoaded', apply, { once: true });
+      return;
+    }
+    const config = stateToEngineConfig(lastState);
+    if (engine) {
+      engine.updateConfig(config);
+      return;
+    }
+    engine = new SteamTryDomEngine({ doc: document, root, targetWindow: window, config });
+    ownsRoot = true;
+    root.dataset.steamTryOwner = 'webkit-preload';
+    if (typeof window.MutationObserver === 'function') {
+      ownerObserver = new window.MutationObserver(() => { canContinue(); });
+      ownerObserver.observe(root, { attributeFilter: ['data-steam-try-owner'] });
+    }
+    try {
+      engine.start();
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
   };
 
   const clearColdRetry = (): void => {
@@ -160,34 +163,35 @@ export default async function main(): Promise<void> {
   };
 
   const syncFromBackend = async (): Promise<void> => {
-    if (disposed || syncInFlight) {
+    if (!canContinue() || syncInFlight) {
       return;
     }
-    if (typeof backend === 'undefined' || typeof backend.get_state !== 'function') {
+    if (typeof backend === 'undefined' || !backend || typeof backend.get_state !== 'function') {
+      if (!warnedBackendUnavailable) {
+        warnedBackendUnavailable = true;
+        console.warn('[steam-try] backend unavailable');
+      }
       return;
     }
 
+    const currentGeneration = generation;
     syncInFlight = true;
     try {
       const nextRaw = await backend.get_state();
-      if (disposed || !isValidState(nextRaw)) {
+      if (currentGeneration !== generation || !canContinue() || !isValidState(nextRaw)) {
         return;
       }
 
-      if (hasStateChanged(lastState, nextRaw)) {
-        lastState = nextRaw;
+      const cached = nextRaw.rate === 0 && nextRaw.refreshing
+        ? readFreshCachedState() : null;
+      if (lastState?.rate !== nextRaw.rate || lastState.updated_at !== nextRaw.updated_at ||
+          lastState.rev !== nextRaw.rev || lastState.enabled !== nextRaw.enabled ||
+          lastState.show_usd !== nextRaw.show_usd || lastState.show_original_usd !== nextRaw.show_original_usd) {
         writeCachedState(nextRaw);
-        if (engine) {
-          engine.updateConfig(stateToEngineConfig(nextRaw));
-        }
-      } else {
-        const shouldRefreshCache =
-          !lastState || lastState.updated_at !== nextRaw.updated_at;
-        lastState = nextRaw;
-        if (shouldRefreshCache) {
-          writeCachedState(nextRaw);
-        }
       }
+      lastState = cached ? { ...nextRaw, rate: cached.rate } : nextRaw;
+      apply();
+      if (disposed) return;
 
       if (nextRaw.rate > 0) {
         coldRetryCount = 0;
@@ -203,66 +207,70 @@ export default async function main(): Promise<void> {
     } catch {
       // Backend IPC may momentarily fail during navigation or reload; ignore silently.
     } finally {
-      syncInFlight = false;
+      if (currentGeneration === generation) syncInFlight = false;
     }
   };
 
-  const handleDomReady = (): void => {
-    ensureEngineStarted();
-  };
-
-  const handleFocus = (): void => {
-    void syncFromBackend();
-  };
-
+  const handleFocus = (): void => { void syncFromBackend(); };
   const handleVisibilityChange = (): void => {
-    if (document.visibilityState === 'visible') {
-      void syncFromBackend();
-    }
+    if (canContinue() && document.visibilityState === 'visible') handleFocus();
   };
 
-  const cleanup = (): void => {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
+  function pause(): void {
+    suspended = true;
+    generation++;
+    syncInFlight = false;
     clearColdRetry();
-
-    if (pollInterval !== null) {
-      clearInterval(pollInterval);
-      pollInterval = null;
-    }
-
-    window.removeEventListener('focus', handleFocus);
-    window.removeEventListener('beforeunload', cleanup);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-    document.removeEventListener('DOMContentLoaded', handleDomReady);
-
-    if (engine) {
-      engine.dispose();
-      engine = null;
-    }
-
-    if (activeCleanup === cleanup) {
-      activeCleanup = null;
-    }
-  };
-
-  activeCleanup = cleanup;
-
-  if (!ensureEngineStarted()) {
-    document.addEventListener('DOMContentLoaded', handleDomReady, { once: true });
+    if (pollInterval !== null) clearInterval(pollInterval);
+    pollInterval = null;
+    document.removeEventListener('DOMContentLoaded', apply);
+    ownerObserver?.disconnect();
+    ownerObserver = null;
+    engine?.dispose();
   }
 
-  window.addEventListener('focus', handleFocus);
-  window.addEventListener('beforeunload', cleanup);
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-
-  pollInterval = setInterval(() => {
-    if (!disposed && document.visibilityState === 'visible') {
-      void syncFromBackend();
+  function cleanup(): void {
+    if (disposed) return;
+    disposed = true;
+    pause();
+    window.removeEventListener('focus', handleFocus);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pagehide', handlePageHide);
+    window.removeEventListener('pageshow', handlePageShow);
+    window.removeEventListener('unload', cleanup);
+    const root = document.documentElement;
+    if (ownsRoot && root?.dataset.steamTryOwner === 'webkit-preload') {
+      delete root.dataset.steamTryOwner;
     }
-  }, VISIBLE_POLL_INTERVAL_MS);
+    engine = null;
+    if (activeCleanup === cleanup) activeCleanup = null;
+  }
 
-  await syncFromBackend();
+  function handlePageHide(event: PageTransitionEvent): void {
+    if (event.persisted) pause();
+    else cleanup();
+  }
+
+  function handlePageShow(event: PageTransitionEvent): void {
+    if (!event.persisted || !suspended) return;
+    suspended = false;
+    if (!canContinue()) return;
+    engine = null;
+    if (ownsRoot) apply();
+    coldRetryCount = 0;
+    void start();
+  }
+
+  async function start(): Promise<void> {
+    pollInterval = setInterval(handleVisibilityChange, VISIBLE_POLL_INTERVAL_MS);
+    await syncFromBackend();
+  }
+
+  activeCleanup = cleanup;
+  window.addEventListener('focus', handleFocus);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('pagehide', handlePageHide);
+  window.addEventListener('pageshow', handlePageShow);
+  window.addEventListener('unload', cleanup);
+  await start();
 }
