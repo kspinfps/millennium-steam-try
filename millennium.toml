@@ -1,7 +1,7 @@
 [plugin]
 id = "com.kspinfps.steam-try"
 name = "Steam TRY (USD → TL)"
-version = "1.2.0"
+version = "1.3.0"
 author = "kspinfps"
 description = "Converts USD prices and wallet balances to Turkish Lira (TL) across both the native Steam Desktop Client UI (titlebar wallet, settings, notification toasts, Overlay, Big Picture) and Steam Store/Community pages with zero FPS impact."
 

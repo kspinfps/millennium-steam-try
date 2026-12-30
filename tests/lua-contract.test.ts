@@ -98,7 +98,7 @@ describe('Starlight FFI & Lua Backend Kontratı', () => {
     expect(exchangeLua).toContain('timeout = HTTP_TIMEOUT_SECONDS');
     expect(exchangeLua).toContain('HTTP_USER_AGENT');
     expect(exchangeLua).toContain('user_agent = HTTP_USER_AGENT');
-    expect(exchangeLua).toContain('Millennium-Steam-TRY/1.2.0');
+    expect(exchangeLua).toContain('Millennium-Steam-TRY/1.3.0');
 
     // convert_client_ui state, snapshot, init ve on_change desteği
     expect(exchangeLua).toContain('convert_client_ui = true');
@@ -107,7 +107,7 @@ describe('Starlight FFI & Lua Backend Kontratı', () => {
     expect(exchangeLua).toContain('elseif key == "convert_client_ui" then');
   });
 
-  test('millennium.toml [plugin] altındaki ilk 5 satırda id ve v1.2.0 sürümünü içerir', () => {
+  test('millennium.toml [plugin] altındaki ilk 5 satırda id ve v1.3.0 sürümünü içerir', () => {
     expect(readProjectFile('millennium.toml')).not.toMatch(/^\s*\[patches\]/m);
     const tomlLines = readProjectFile('millennium.toml').split(/\r?\n/);
     const pluginHeaderIdx = tomlLines.findIndex((line) => line.trim() === '[plugin]');
@@ -115,7 +115,7 @@ describe('Starlight FFI & Lua Backend Kontratı', () => {
 
     const firstFivePluginLines = tomlLines.slice(pluginHeaderIdx + 1, pluginHeaderIdx + 6);
     expect(firstFivePluginLines).toContain('id = "com.kspinfps.steam-try"');
-    expect(firstFivePluginLines).toContain('version = "1.2.0"');
+    expect(firstFivePluginLines).toContain('version = "1.3.0"');
   });
 
   test('boolean compatibility, refresh generations, watchdog and clock skew', () => {

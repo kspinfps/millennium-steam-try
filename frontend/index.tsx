@@ -10,10 +10,12 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { convertUsdText, type ExchangeRateState } from '../shared/converter';
 import { createClientUiManager } from './client-ui';
+import { formatPreview, formatRelativeTime, formatSource } from './panel-format';
 import { createWebkitBridge } from './webkit-bridge';
 
 const REFRESH_POLL_INTERVAL_MS = 400;
 const REFRESH_POLL_MAX_ATTEMPTS = 25;
+const RELATIVE_TIME_TICK_MS = 15_000;
 
 /** Pushes states read by the settings panel to the client UI and WebViews. */
 let publishState: ((state: ExchangeRateState) => void) | null = null;
@@ -26,23 +28,13 @@ function detectTurkishSync(): boolean {
   }
 }
 
-function formatSource(source: string, tr: boolean): string {
-  if (!source) {
-    return '—';
-  }
-  const labels: Record<string, string> = {
-    'binance-vision': 'Binance Data',
-    binance: 'Binance',
-    'open-er-api': 'Open Exchange Rates',
-    frankfurter: 'Frankfurter (ECB)',
-    cache: tr ? 'Önbellek' : 'Cache',
-  };
-  return labels[source] ?? source;
-}
-
-function formatUpdatedAt(timestampSec: number, tr: boolean): string {
+function formatUpdatedAt(timestampSec: number, nowMs: number, tr: boolean): string {
   if (!Number.isFinite(timestampSec) || timestampSec <= 0) {
     return tr ? 'Henüz güncellenmedi' : 'Not updated yet';
+  }
+  const relative = formatRelativeTime(timestampSec, nowMs, tr);
+  if (relative) {
+    return relative;
   }
   const locale = tr ? 'tr-TR' : 'en-US';
   const date = new Date(timestampSec * 1000);
@@ -107,6 +99,7 @@ const SettingsContent = () => {
   const [isTurkish, setIsTurkish] = useState<boolean>(detectTurkishSync);
   const [rateState, setRateState] = useState<ExchangeRateState | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const mountedRef = useRef<boolean>(true);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -134,6 +127,11 @@ const SettingsContent = () => {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), RELATIVE_TIME_TICK_MS);
+    return () => clearInterval(timer);
   }, []);
 
   const stopPolling = useCallback(() => {
@@ -266,7 +264,7 @@ const SettingsContent = () => {
       );
     }
     rateDescriptionParts.push(
-      `${tr ? 'Son güncelleme' : 'Last updated'}: ${formatUpdatedAt(rateState.updated_at, tr)}`,
+      `${tr ? 'Son güncelleme' : 'Last updated'}: ${formatUpdatedAt(rateState.updated_at, nowMs, tr)}`,
     );
     if (rateState.error) {
       rateDescriptionParts.push(`${tr ? 'Uyarı' : 'Warning'}: ${rateState.error}`);
@@ -276,6 +274,8 @@ const SettingsContent = () => {
       tr ? 'Kur bilgisi arka plandan okunuyor...' : 'Reading rate from the backend...',
     );
   }
+
+  const previewText = hasRate ? formatPreview(rateState!.rate, showUsd) : null;
 
   let walletUsd = '';
   let walletConverted: string | null = null;
@@ -387,6 +387,16 @@ const SettingsContent = () => {
             <Field
               label={tr ? 'Steam Cüzdanı' : 'Steam Wallet'}
               description={`${walletUsd} → ${walletConverted}`}
+              bottomSeparator="standard"
+            />
+          </PanelSectionRow>
+        ) : null}
+
+        {previewText ? (
+          <PanelSectionRow>
+            <Field
+              label={tr ? 'Canlı Önizleme' : 'Live Preview'}
+              description={previewText}
               bottomSeparator="standard"
             />
           </PanelSectionRow>

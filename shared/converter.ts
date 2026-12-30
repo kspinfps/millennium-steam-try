@@ -27,6 +27,14 @@ export interface TrackedTextEntry {
   original: string;
   lastRendered: string;
   styledElement: Element | null;
+  /** Element whose hover `title` we own for this node (never a pre-existing title). */
+  titleElement?: Element | null;
+}
+
+export interface ConvertedUsdText {
+  text: string;
+  /** First USD amount converted inside `text`, used for the hover tooltip. */
+  firstUsd: number;
 }
 
 export interface SteamTryDomEngineOptions {
@@ -158,6 +166,11 @@ export function formatConvertedPrice(
   return `${tryPrice.toFixed(2)} TL`;
 }
 
+/** Hover tooltip with the original USD amount and the rate, e.g. `$29.99 (1$ = 51.58 TL)`. */
+export function formatOriginalTitle(usdPrice: number, rate: number): string {
+  return `$${usdPrice.toFixed(2)} (1$ = ${rate.toFixed(2)} TL)`;
+}
+
 /**
  * Pure USD-to-TRY text converter.
  * Returns the converted string when at least one valid USD price was replaced,
@@ -168,9 +181,19 @@ export function convertUsdText(
   rate: number,
   options: ConvertOptions,
 ): string | null {
+  return convertUsdTextDetailed(text, rate, options)?.text ?? null;
+}
+
+/** Same as `convertUsdText`, additionally reporting the first converted USD amount. */
+export function convertUsdTextDetailed(
+  text: string,
+  rate: number,
+  options: ConvertOptions,
+): ConvertedUsdText | null {
   if (!text || !hasPriceMarker(text) || !Number.isFinite(rate) || rate <= 0) {
     return null;
   }
+  let firstUsd = -1;
 
   const allowInteger =
     Boolean(options.allowIntegerPrices) || isPurePriceExpression(text);
@@ -215,6 +238,9 @@ export function convertUsdText(
       }
 
       changed = true;
+      if (firstUsd < 0) {
+        firstUsd = usdPrice;
+      }
       return formatConvertedPrice(usdPrice, rate, showUsd);
     },
   );
@@ -223,7 +249,7 @@ export function convertUsdText(
     return null;
   }
 
-  return result;
+  return { text: result, firstUsd };
 }
 
 export function isExcludedElement(el: Element | null): boolean {
@@ -272,11 +298,14 @@ export function isOriginalPriceNode(
     // Fall through when the selector engine is unavailable.
   }
 
+  // Static selectors missed: only fall back to layout-forcing getComputedStyle
+  // for small price-sized elements (never body-sized containers).
   const view = win ?? el.ownerDocument?.defaultView ?? globalThis;
   if (typeof view.getComputedStyle !== 'function') return false;
   let cur: Element | null = el;
   for (let depth = 0; cur && depth <= 2; depth++, cur = cur.parentElement) {
     const text = cur.textContent ?? '';
+    if (text.length > MAX_STYLE_PROBE_TEXT_LENGTH) break;
     USD_PRICE_RE.lastIndex = 0;
     if (USD_PRICE_RE.test(text) && USD_PRICE_RE.test(text)) break;
     try {
@@ -310,6 +339,8 @@ export function isIntegerPriceContainer(el: Element | null): boolean {
     return false;
   }
 }
+
+const MAX_STYLE_PROBE_TEXT_LENGTH = 200;
 
 const NODE_TYPE_ELEMENT = 1;
 const NODE_TYPE_TEXT = 3;
@@ -352,6 +383,8 @@ export class SteamTryDomEngine {
   private readonly trackedRefs: Set<WeakRefLike<Text>> | null;
   private readonly trackedFallback: Set<Text> | null;
   private readonly styledElementCounts = new Map<Element, Set<Text>>();
+  /** Elements whose hover `title` was added by us (never pre-existing titles). */
+  private readonly ownedTitles = new Map<Element, { value: string; nodes: Set<Text> }>();
 
   private isApplying = false;
   private started = false;
@@ -580,6 +613,7 @@ export class SteamTryDomEngine {
 
       this.pruneDisconnectedStyledElements();
       this.clearAllStyles();
+      this.clearAllTitles();
     } finally {
       this.isApplying = false;
     }
@@ -618,16 +652,18 @@ export class SteamTryDomEngine {
         }
 
         const allowIntegerPrices = isIntegerPriceContainer(parent);
-        const converted = convertUsdText(entry.original, this.config.rate, {
+        const detailed = convertUsdTextDetailed(entry.original, this.config.rate, {
           showUsd: this.config.showUsd,
           allowIntegerPrices,
         });
 
-        if (converted === null) {
+        if (detailed === null) {
           this.restoreTextNode(textNode, entry);
           this.nodeState.delete(textNode);
           return;
         }
+        const converted = detailed.text;
+        this.attachTitle(parent, textNode, entry, detailed.firstUsd);
 
         if (textNode.nodeValue !== converted) {
           textNode.nodeValue = converted;
@@ -795,6 +831,7 @@ export class SteamTryDomEngine {
       }
 
       let enqueued = false;
+      let pruneNeeded = false;
 
       for (let i = 0; i < mutations.length; i++) {
         const mutation = mutations[i];
@@ -817,6 +854,12 @@ export class SteamTryDomEngine {
           this.enqueueNode(textNode);
           enqueued = true;
         } else if (mutation.type === 'childList') {
+          if (
+            mutation.removedNodes.length > 0 &&
+            (this.ownedTitles.size > 0 || this.styledElementCounts.size > 0)
+          ) {
+            pruneNeeded = true;
+          }
           const added = mutation.addedNodes;
           for (let j = 0; j < added.length; j++) {
             const node = added[j];
@@ -837,7 +880,8 @@ export class SteamTryDomEngine {
         }
       }
 
-      if (enqueued) {
+      if (enqueued || pruneNeeded) {
+        // An empty-queue flushBudget still runs pruneDisconnectedStyledElements().
         this.flushWithinSyncBudget();
       }
     });
@@ -992,6 +1036,7 @@ export class SteamTryDomEngine {
     if (!currentValue) {
       const existing = this.nodeState.get(textNode);
       if (existing) {
+        this.detachTitle(textNode, existing);
         if (existing.styledElement) {
           this.detachStyledElement(existing.styledElement, textNode);
           existing.styledElement = null;
@@ -1026,6 +1071,7 @@ export class SteamTryDomEngine {
       }
       // React / Steam dynamically replaced the node text.
       if (!hasPriceMarker(currentValue)) {
+        this.detachTitle(textNode, existing);
         if (existing.styledElement) {
           this.detachStyledElement(existing.styledElement, textNode);
           existing.styledElement = null;
@@ -1037,13 +1083,15 @@ export class SteamTryDomEngine {
 
     const originalText = currentValue;
     const allowIntegerPrices = isIntegerPriceContainer(parent);
-    const converted = convertUsdText(originalText, this.config.rate, {
+    const detailed = convertUsdTextDetailed(originalText, this.config.rate, {
       showUsd: this.config.showUsd,
       allowIntegerPrices,
     });
+    const converted = detailed === null ? null : detailed.text;
 
-    if (converted === null) {
+    if (detailed === null || converted === null) {
       if (existing) {
+        this.detachTitle(textNode, existing);
         if (existing.styledElement) {
           this.detachStyledElement(existing.styledElement, textNode);
           existing.styledElement = null;
@@ -1072,12 +1120,16 @@ export class SteamTryDomEngine {
         existing.original = originalText;
         existing.lastRendered = converted;
         existing.styledElement = styledElement;
+        this.attachTitle(parent, textNode, existing, detailed.firstUsd);
       } else {
-        this.nodeState.set(textNode, {
+        const created: TrackedTextEntry = {
           original: originalText,
           lastRendered: converted,
           styledElement,
-        });
+          titleElement: null,
+        };
+        this.nodeState.set(textNode, created);
+        this.attachTitle(parent, textNode, created, detailed.firstUsd);
         this.trackNode(textNode);
       }
     } finally {
@@ -1096,6 +1148,7 @@ export class SteamTryDomEngine {
       }
     }
     entry.lastRendered = entry.original;
+    this.detachTitle(textNode, entry);
     if (entry.styledElement) {
       this.detachStyledElement(entry.styledElement, textNode);
       entry.styledElement = null;
@@ -1154,6 +1207,24 @@ export class SteamTryDomEngine {
   }
 
   private pruneDisconnectedStyledElements(): void {
+    for (const [el, record] of Array.from(this.ownedTitles.entries())) {
+      if (!this.isNodeConnected(el)) {
+        this.ownedTitles.delete(el);
+        continue;
+      }
+      for (const node of Array.from(record.nodes)) {
+        if (!this.isNodeConnected(node) || !this.nodeState.has(node)) {
+          record.nodes.delete(node);
+        }
+      }
+      if (record.nodes.size === 0) {
+        this.ownedTitles.delete(el);
+        if (el.getAttribute('title') === record.value) {
+          el.removeAttribute('title');
+        }
+      }
+    }
+
     if (this.styledElementCounts.size === 0) {
       return;
     }
@@ -1228,6 +1299,67 @@ export class SteamTryDomEngine {
     } else {
       el.classList.remove(STEAM_TRY_CLASS);
     }
+  }
+
+  private attachTitle(el: Element, textNode: Text, entry: TrackedTextEntry, usd: number): void {
+    if (typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') {
+      return;
+    }
+    if (entry.titleElement && entry.titleElement !== el) {
+      this.detachTitle(textNode, entry);
+    }
+    const value = formatOriginalTitle(usd, this.config.rate);
+    let record = this.ownedTitles.get(el);
+    if (record && el.getAttribute('title') !== record.value) {
+      // Someone else rewrote the title since we set it: it is theirs now.
+      this.ownedTitles.delete(el);
+      record = undefined;
+      if (entry.titleElement === el) {
+        entry.titleElement = null;
+      }
+    }
+    if (!record) {
+      if (el.hasAttribute('title')) {
+        return;
+      }
+      record = { value, nodes: new Set<Text>() };
+      this.ownedTitles.set(el, record);
+      el.setAttribute('title', value);
+    } else if (record.value !== value) {
+      record.value = value;
+      el.setAttribute('title', value);
+    }
+    record.nodes.add(textNode);
+    entry.titleElement = el;
+  }
+
+  private detachTitle(textNode: Text, entry: TrackedTextEntry): void {
+    const el = entry.titleElement;
+    if (!el) {
+      return;
+    }
+    entry.titleElement = null;
+    const record = this.ownedTitles.get(el);
+    if (!record) {
+      return;
+    }
+    record.nodes.delete(textNode);
+    if (record.nodes.size > 0) {
+      return;
+    }
+    this.ownedTitles.delete(el);
+    if (el.getAttribute('title') === record.value) {
+      el.removeAttribute('title');
+    }
+  }
+
+  private clearAllTitles(): void {
+    for (const [el, record] of this.ownedTitles) {
+      if (el.getAttribute('title') === record.value) {
+        el.removeAttribute('title');
+      }
+    }
+    this.ownedTitles.clear();
   }
 
   private clearAllStyles(): void {

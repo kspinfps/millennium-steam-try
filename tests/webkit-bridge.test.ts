@@ -292,5 +292,113 @@ for (const mode of ['source', 'release']) {
         } finally { await w.happyDOM.close(); }
       });
     }
+
+    test('hover title: added, never overwrites a foreign title, cleaned by disable and dispose', async () => {
+      const w = new Window({ url: store });
+      try {
+        w.document.body.innerHTML = '<span id="a">$29.99</span><span id="b" title="Steam own">$5.00</span>' +
+          '<span id="m">Starting at: $0.03 USD</span><span id="g" class="price">$100.00</span>';
+        const bridge = await inject(w);
+        await w.happyDOM.waitUntilComplete();
+        const el = (id: string) => w.document.getElementById(id)!;
+        expect(el('a').textContent).toBe('299.90 TL');
+        expect(el('a').getAttribute('title')).toBe('$29.99 (1$ = 10.00 TL)');
+        expect(el('b').getAttribute('title')).toBe('Steam own');
+        expect(el('m').textContent).toBe('Starting at: 0.30 TL');
+        expect(el('m').getAttribute('title')).toBe('$0.03 (1$ = 10.00 TL)');
+        expect(el('g').textContent).toBe('1000.00 TL');
+        bridge.pushConfig({ ...config, showUsd: true, rate: 20 });
+        await w.happyDOM.waitUntilComplete();
+        expect(el('a').textContent).toBe('29.99$ (599.80 TL)');
+        expect(el('a').getAttribute('title')).toBe('$29.99 (1$ = 20.00 TL)');
+        bridge.pushConfig({ ...config, rate: 20, enabled: false });
+        expect(w.document.querySelectorAll('[title]').length).toBe(1);
+        expect(el('b').getAttribute('title')).toBe('Steam own');
+        bridge.pushConfig({ ...config, rate: 20 });
+        await w.happyDOM.waitUntilComplete();
+        expect(w.document.querySelectorAll('[title]').length).toBe(4);
+        bridge.dispose();
+        expect(w.document.querySelectorAll('[title]').length).toBe(1);
+        expect(el('b').getAttribute('title')).toBe('Steam own');
+        expect(el('a').textContent).toBe('$29.99');
+      } finally { await w.happyDOM.close(); }
+    });
+
+    test('showUsd false with <256 cards: emptied card loses stale title, removed cards leave titled map', async () => {
+      const w = new Window({ url: store });
+      try {
+        script ??= mode === 'source' ? buildInjectedScript(config) : await packedScript();
+        const probe = script.replace('var titled = new Map();',
+          'var titled = new Map(); window.titledSize = () => titled.size;');
+        runInNewContext(probe, { window: w, document: w.document });
+        const bridge = (w as any).__STEAM_TRY_BRIDGE__;
+        bridge.pushConfig({ ...config, showUsd: false });
+        const cards = Array.from({ length: 3 }, () => {
+          const el = w.document.createElement('div');
+          el.textContent = '$10.00';
+          return el;
+        });
+        w.document.body.append(...cards);
+        await w.happyDOM.waitUntilComplete();
+        expect((w as any).titledSize()).toBe(3);
+        expect(cards.every((c) => c.hasAttribute('title'))).toBe(true);
+
+        cards[0].replaceChildren();
+        await w.happyDOM.waitUntilComplete();
+        expect(cards[0].hasAttribute('title')).toBe(false);
+        expect((w as any).titledSize()).toBe(2);
+
+        cards[1].remove();
+        cards[2].remove();
+        await w.happyDOM.waitUntilComplete();
+        expect((w as any).titledSize()).toBe(0);
+        bridge.dispose();
+      } finally { await w.happyDOM.close(); }
+    });
+
+    test('showOriginalUsd: static selector skips getComputedStyle; oversized containers never probed', async () => {
+      const w = new Window({ url: store });
+      try {
+        w.document.body.innerHTML = '<s id="o">$20.00</s><p id="l">' + 'x'.repeat(400) + ' $7.00</p>';
+        let calls = 0;
+        w.getComputedStyle = (() => { calls++; return {}; }) as unknown as typeof w.getComputedStyle;
+        const bridge = await inject(w);
+        bridge.pushConfig({ ...config, showOriginalUsd: true });
+        await w.happyDOM.waitUntilComplete();
+        expect(w.document.getElementById('o')!.textContent).toBe('$20.00');
+        expect(w.document.getElementById('l')!.textContent).toContain('70.00 TL');
+        expect(calls).toBe(0);
+        bridge.dispose();
+      } finally { await w.happyDOM.close(); }
+    });
   });
 }
+
+test('same-URL targetInfoChanged is not re-injected; navigation syncs once; checkout revokes at once', async () => {
+  const { calls, listeners, cdp } = mockCdp();
+  const bridge = createWebkitBridge({ cdp, host: {} });
+  await bridge.start();
+  const changed = listeners.get('Target.targetInfoChanged')!;
+  const before = calls.length;
+  for (let i = 0; i < 5; i++) changed({ targetInfo: { ...target } });
+  changed({ targetInfo: { ...target, url: store + '#section' } });
+  await Bun.sleep(0);
+  expect(calls.length).toBe(before);
+  expect(bridge.attachedTargets.size).toBe(1);
+
+  changed({ targetInfo: { ...target, url: store + 'app/123' } });
+  changed({ targetInfo: { ...target, url: store + 'app/123' } });
+  await Bun.sleep(0);
+  const evaluates = calls.slice(before).filter(c => c[0] === 'Runtime.evaluate');
+  expect(evaluates).toHaveLength(1);
+  expect(calls.slice(before).filter(c => c[0] === 'Page.addScriptToEvaluateOnNewDocument')).toHaveLength(0);
+
+  const mark = calls.length;
+  changed({ targetInfo: { ...target, url: checkout } });
+  expect(calls.slice(mark).map(c => c[0])).toEqual([
+    'Page.removeScriptToEvaluateOnNewDocument', 'Target.detachFromTarget']);
+  expect(bridge.attachedTargets.size).toBe(0);
+  changed({ targetInfo: { ...target, url: checkout } });
+  expect(calls.length).toBe(mark + 2);
+  await bridge.cleanup();
+});

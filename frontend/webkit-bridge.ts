@@ -132,6 +132,8 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
   var STYLE_CLASS = 'steam-try';
   var FRAME_BUDGET_MS = 4;
   var SYNC_BUDGET_MS = 3;
+  var MAX_PROBE_TEXT = 200;
+  var firstUsd = -1;
   var EXCLUDED_TAGS = new Set(['INPUT', 'TEXTAREA', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE',
     'PRE', 'SVG', 'MATH', 'OPTION', 'TITLE']);
   var EXCLUDED_SELECTOR = '[contenteditable="true"], [contenteditable=""], .account_name, ' +
@@ -238,6 +240,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     if (!text || !hasMarker(text) || !(config.rate > 0)) return null;
     var allowInteger = allowIntegerContainer || PURE_RE.test(text);
     var changed = false;
+    firstUsd = -1;
     PRICE_RE.lastIndex = 0;
     var result = text.replace(PRICE_RE, function (match, intPart, decPart, usdSuffix, preInt, preDec, offset, full) {
       if (FOREIGN_PREFIX_RE.test(full.slice(0, offset)) ||
@@ -253,6 +256,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
       var usd = parseFloat(digits);
       if (!isFinite(usd)) return match;
       changed = true;
+      if (firstUsd < 0) firstUsd = usd;
       var lira = (usd * config.rate).toFixed(2) + ' TL';
       return config.showUsd ? usd.toFixed(2) + '$ (' + lira + ')' : lira;
     });
@@ -289,8 +293,11 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     if (typeof window.getComputedStyle !== 'function') return false;
     var current = el;
     for (var depth = 0; current && depth <= 2; depth++, current = current.parentElement) {
+      var probeText = current.textContent || '';
+      /* Static selectors missed: never force layout on body-sized containers. */
+      if (probeText.length > MAX_PROBE_TEXT) break;
       /* A container holding both prices must not mark the final price as original. */
-      if (hasTwoPrices(current.textContent || '')) break;
+      if (hasTwoPrices(probeText)) break;
       try {
         if (String(window.getComputedStyle(current).textDecorationLine || '').indexOf('line-through') !== -1) {
           return true;
@@ -323,6 +330,51 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     } else if (existing && existing.parentNode) {
       existing.parentNode.removeChild(existing);
     }
+  }
+
+  /* Hover tooltips: only ever on elements that had no title of their own. */
+  var titled = new Map();
+
+  function detachTitle(entry, node) {
+    var el = entry.title;
+    if (!el) return;
+    entry.title = null;
+    var rec = titled.get(el);
+    if (!rec) return;
+    rec.nodes.delete(node);
+    if (rec.nodes.size > 0) return;
+    titled.delete(el);
+    if (el.getAttribute('title') === rec.value) el.removeAttribute('title');
+  }
+
+  function attachTitle(entry, node, el, usd) {
+    if (typeof el.setAttribute !== 'function' || !(usd >= 0)) return;
+    if (entry.title && entry.title !== el) detachTitle(entry, node);
+    var value = '$' + usd.toFixed(2) + ' (1$ = ' + config.rate.toFixed(2) + ' TL)';
+    var rec = titled.get(el);
+    if (rec && el.getAttribute('title') !== rec.value) {
+      titled.delete(el);
+      rec = undefined;
+      if (entry.title === el) entry.title = null;
+    }
+    if (!rec) {
+      if (el.hasAttribute('title')) return;
+      rec = { value: value, nodes: new Set() };
+      titled.set(el, rec);
+      el.setAttribute('title', value);
+    } else if (rec.value !== value) {
+      rec.value = value;
+      el.setAttribute('title', value);
+    }
+    rec.nodes.add(node);
+    entry.title = el;
+  }
+
+  function clearTitles() {
+    titled.forEach(function (rec, el) {
+      if (el.getAttribute('title') === rec.value) el.removeAttribute('title');
+    });
+    titled.clear();
   }
 
   function detachStyle(entry, node) {
@@ -362,7 +414,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
       var node = ref.deref();
       var entry = node && nodeState.get(node);
       if (!entry || node.isConnected === false) {
-        if (entry) detachStyle(entry, node);
+        if (entry) { detachStyle(entry, node); detachTitle(entry, node); }
         if (node) trackedSet.delete(node);
         tracked.delete(ref);
         return;
@@ -373,6 +425,18 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
 
   function pruneDisconnected() {
     if (tracked.size > 256) forEachTracked();
+    titled.forEach(function (rec, el) {
+      rec.nodes.forEach(function (node) {
+        if (el.isConnected !== false && node.parentElement === el && node.isConnected !== false && nodeState.has(node)) return;
+        rec.nodes.delete(node);
+      });
+      if (el.isConnected === false) {
+        titled.delete(el);
+      } else if (!rec.nodes.size) {
+        titled.delete(el);
+        if (el.getAttribute('title') === rec.value) el.removeAttribute('title');
+      }
+    });
     styled.forEach(function (nodes, el) {
       nodes.forEach(function (node) {
         if (el.isConnected !== false && node.parentElement === el && node.isConnected !== false) return;
@@ -394,6 +458,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     }
     entry.rendered = entry.original;
     detachStyle(entry, node);
+    detachTitle(entry, node);
   }
 
   function processNode(node) {
@@ -402,6 +467,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     if (!value) {
       if (entry) {
         detachStyle(entry, node);
+        detachTitle(entry, node);
         nodeState.delete(node);
       }
       return;
@@ -425,6 +491,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     }
 
     var converted = convert(source, closest(parent, INTEGER_SELECTOR));
+    var usdForTitle = firstUsd;
     if (converted === null) {
       if (entry) {
         restoreNode(node, entry);
@@ -434,7 +501,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     }
 
     if (!entry) {
-      entry = { original: source, rendered: source, styled: null, generation: generation };
+      entry = { original: source, rendered: source, styled: null, title: null, generation: generation };
       nodeState.set(node, entry);
     }
     entry.original = source;
@@ -444,6 +511,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     track(node);
     if (config.showUsd) attachStyle(entry, node, parent);
     else detachStyle(entry, node);
+    attachTitle(entry, node, parent, usdForTitle);
   }
 
   function clearQueue() {
@@ -469,6 +537,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
     forEachTracked(restoreNode);
     styled.forEach(function (nodes, el) { el.classList.remove(STYLE_CLASS); });
     styled.clear();
+    clearTitles();
     var existing = document.getElementById(STYLE_ID);
     if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
   }
@@ -630,7 +699,7 @@ const PAGE_SCRIPT: string = String.raw`function (INITIAL_CFG) {
         if (!pending.has(full)) pending.add(target);
         queued = true;
       } else if (mutation.type === 'childList') {
-        if (mutation.removedNodes.length && (styled.size || tracked.size > 256)) queued = true;
+        if (mutation.removedNodes.length && (styled.size || titled.size || tracked.size > 256)) queued = true;
         for (var j = 0; j < mutation.addedNodes.length; j++) {
           var node = mutation.addedNodes[j];
           if (node.nodeType === 3) {
@@ -764,6 +833,11 @@ function buildPushExpression(config: BridgeConfig): string {
 }
 
 const DISPOSE_EXPRESSION = 'window.__STEAM_TRY_BRIDGE__?.dispose()';
+
+function stripFragment(url: string): string {
+  const index = url.indexOf('#');
+  return index === -1 ? url : url.slice(0, index);
+}
 
 function isSameConfig(a: BridgeConfig, b: BridgeConfig): boolean {
   return (
@@ -937,8 +1011,13 @@ export function createWebkitBridge(deps: WebkitBridgeDeps = {}): WebkitBridge {
       void attach(info.targetId);
     } else if (entry.url !== info.url) {
       // Navigation / bfcache restore: make sure the new document is current.
+      // Identical URLs and fragment-only changes keep the same document, so the
+      // page bridge is already current and no extra Runtime.evaluate is sent.
+      const needsSync = stripFragment(entry.url) !== stripFragment(info.url);
       entry.url = info.url;
-      void evaluate(buildRuntimeSyncExpression(config), entry.sessionId);
+      if (needsSync) {
+        void evaluate(buildRuntimeSyncExpression(config), entry.sessionId);
+      }
     }
   };
 

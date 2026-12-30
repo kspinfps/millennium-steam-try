@@ -6,6 +6,13 @@ A zero-jank [Millennium](https://steambrew.app/) (Starlight v2) plugin that conv
 
 ---
 
+## What's New in v1.3.0
+
+- **Hover tooltip:** converted prices now show the original USD amount and rate on hover (e.g. `$29.99 (1$ = 51.58 TL)`) via a native `title` attribute. Elements that already have their own `title` are never touched, and every tooltip we add is removed on disable/unload.
+- **Faster pages:** struck-through original price detection checks static selectors first and only falls back to `getComputedStyle` for small price-sized elements; redundant CDP re-injection on same-URL / fragment-only `targetInfoChanged` events is skipped (checkout lock unchanged).
+- **Settings panel:** readable rate source (`Binance Vision`, `Binance`, `Open ER-API`, `Frankfurter`), relative update time (`Just now` / `2m ago`) and a live price preview (`$19.99 → 1031.08 TL` / `19.99$ (1031.08 TL)`).
+- Edge-case parity (Community Market micro prices such as `Starting at: $0.03 USD`, wallet / gift card amounts) is covered by tests for both the DOM engine and the CDP page script.
+
 ## What's New in v1.2.0
 
 - **Millennium `v3.10.0` compatibility** on an unpatched install: Store and Community pages are converted through a CDP bridge hosted in `SharedJSContext`, so pages need no backend access of their own.
@@ -80,6 +87,13 @@ bun test
 ## Türkçe Özet
 
 **Steam TRY (USD → TL)**, Steam'deki **USD ($)** fiyatlarını ve cüzdan bakiyelerini performans kaybı olmadan anlık döviz kuruyla **Türk Lirası'na (TL)** çeviren [Millennium](https://steambrew.app/) (Starlight v2) eklentisidir.
+
+### `v1.3.0` Yenilikleri
+
+- **Hover ipucu:** Çevrilen fiyatların üzerine gelince orijinal USD tutarı ve kur gösterilir (örn. `$29.99 (1$ = 51.58 TL)`). Kendi `title` özelliği olan öğelere asla dokunulmaz; eklenen tüm ipuçları kapatılınca / eklenti kaldırılınca temizlenir.
+- **Daha hızlı sayfalar:** Üstü çizili eski fiyat tespiti önce statik seçicileri kontrol eder, `getComputedStyle` yalnızca küçük fiyat öğelerinde çalışır; aynı URL / yalnızca `#` değişen `targetInfoChanged` olaylarında gereksiz CDP yeniden enjeksiyonu atlanır (checkout kilidi aynı).
+- **Ayarlar paneli:** Okunaklı kur kaynağı (`Binance Vision`, `Binance`, `Open ER-API`, `Frankfurter`), göreceli güncelleme zamanı (`Az önce` / `2 dk önce`) ve canlı fiyat önizlemesi (`$19.99 → 1031.08 TL` / `19.99$ (1031.08 TL)`).
+- Topluluk Pazarı mikro fiyatları (`Starting at: $0.03 USD`) ve cüzdan / hediye kartı tutarları için DOM motoru ile CDP sayfa betiği arasındaki parite testlerle güvence altında.
 
 ### `v1.2.0` Yenilikleri
 

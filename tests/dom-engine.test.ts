@@ -488,6 +488,31 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
     expect(internalCounts.size).toBe(1); // Yalnızca hala bağlı olan #cycle-price kalmalı
   });
 
+  test('showUsd false ve <256 kart: boşaltılan kartın bayat title i temizlenir, koparılan kartlar ownedTitles den düşer', async () => {
+    doc.body.innerHTML = '<div class="c">$10.00</div><div class="c">$20.00</div><div class="c">$30.00</div>';
+    const cards = Array.from(doc.querySelectorAll('.c')) as HTMLElement[];
+    engine = new SteamTryDomEngine({
+      document: doc,
+      root: doc.body,
+      config: { rate: RATE, enabled: true, showUsd: false, showOriginalUsd: false },
+    });
+    engine.start();
+    engine.flushSync();
+    const owned = (engine as unknown as { ownedTitles: Map<Element, unknown> }).ownedTitles;
+    expect(owned.size).toBe(3);
+    expect(cards.every((c) => c.hasAttribute('title'))).toBe(true);
+
+    cards[0].replaceChildren();
+    await waitForMicrotasks();
+    expect(cards[0].hasAttribute('title')).toBe(false);
+    expect(owned.has(cards[0])).toBe(false);
+
+    cards[1].remove();
+    cards[2].remove();
+    await waitForMicrotasks();
+    expect(owned.size).toBe(0);
+  });
+
   test('engine.start() sonrası rAF beklemeden normal sayfadaki fiyatları anında senkron TL ye çevirir', () => {
     doc.body.innerHTML = `
       <div class="store_page">
@@ -573,4 +598,109 @@ describe('SteamTryDomEngine — happy-dom DOM ve performans testleri', () => {
       }
     });
   }
+
+  describe('v1.3.0 hover title', () => {
+    const start = (config: Record<string, unknown> = {}) => {
+      engine = new SteamTryDomEngine({ doc, targetWindow: doc.defaultView!,
+        config: { rate: RATE, enabled: true, ...config } });
+      engine.start();
+      engine.flushSync();
+      return engine;
+    };
+
+    test('adds an original USD + rate title, with and without showUsd', () => {
+      doc.body.innerHTML = '<span id="a">$29.99</span>';
+      const e = start();
+      const el = doc.getElementById('a')!;
+      expect(el.textContent).toBe('1034.65 TL');
+      expect(el.getAttribute('title')).toBe('$29.99 (1$ = 34.50 TL)');
+      e.updateConfig({ showUsd: true });
+      e.flushSync();
+      expect(el.textContent).toBe('29.99$ (1034.65 TL)');
+      expect(el.getAttribute('title')).toBe('$29.99 (1$ = 34.50 TL)');
+      e.updateConfig({ rate: 40 });
+      e.flushSync();
+      expect(el.getAttribute('title')).toBe('$29.99 (1$ = 40.00 TL)');
+    });
+
+    test('never touches a pre-existing title, even through restoreAll and dispose', () => {
+      doc.body.innerHTML = '<span id="a" title="Steam own">$29.99</span><span id="b">$5.00</span>';
+      const e = start();
+      const a = doc.getElementById('a')!;
+      expect(a.getAttribute('title')).toBe('Steam own');
+      expect(doc.getElementById('b')!.getAttribute('title')).toBe('$5.00 (1$ = 34.50 TL)');
+      e.restoreAll();
+      expect(a.getAttribute('title')).toBe('Steam own');
+      expect(doc.getElementById('b')!.hasAttribute('title')).toBe(false);
+      e.updateConfig({ rate: 20 });
+      e.flushSync();
+      e.dispose();
+      expect(a.getAttribute('title')).toBe('Steam own');
+      expect(doc.getElementById('b')!.hasAttribute('title')).toBe(false);
+      engine = null;
+    });
+
+    test('restoreAll, disable and dispose remove every title we added', () => {
+      doc.body.innerHTML = '<div class="price" id="a">$10.00</div><div id="b">$1.50 USD</div>';
+      const e = start();
+      const ids = ['a', 'b'].map((id) => doc.getElementById(id)!);
+      expect(ids.every((el) => el.hasAttribute('title'))).toBe(true);
+      e.updateConfig({ enabled: false });
+      expect(ids.some((el) => el.hasAttribute('title'))).toBe(false);
+      e.updateConfig({ enabled: true });
+      e.flushSync();
+      expect(ids.every((el) => el.hasAttribute('title'))).toBe(true);
+      e.dispose();
+      expect(ids.some((el) => el.hasAttribute('title'))).toBe(false);
+      engine = null;
+    });
+
+    test('keeps a title rewritten by the page and drops ours when the price vanishes', () => {
+      doc.body.innerHTML = '<span id="a">$9.99</span>';
+      const e = start();
+      const el = doc.getElementById('a')!;
+      el.setAttribute('title', 'page rewrote');
+      e.updateConfig({ rate: 20 });
+      e.flushSync();
+      expect(el.getAttribute('title')).toBe('page rewrote');
+      e.restoreAll();
+      expect(el.getAttribute('title')).toBe('page rewrote');
+
+      doc.body.innerHTML = '<span id="c">$9.99</span>';
+      engine!.reapplyAll();
+      const c = doc.getElementById('c')!;
+      engine!.updateConfig({ rate: 30 });
+      engine!.flushSync();
+      c.firstChild!.nodeValue = 'Free';
+      engine!.flushSync();
+      expect(c.hasAttribute('title')).toBe(false);
+    });
+
+    test('market micro prices and wallet amounts keep parity', () => {
+      doc.body.innerHTML = '<span id="m">Starting at: $0.03 USD</span>' +
+        '<span id="w1" class="price">$5.00 USD</span><span id="w2" class="price">$100.00</span>' +
+        '<span id="w3" class="price">$100</span><span id="w4">Costs $100 now</span>';
+      start({ rate: 10 });
+      expect(doc.getElementById('m')!.textContent).toBe('Starting at: 0.30 TL');
+      expect(doc.getElementById('w1')!.textContent).toBe('50.00 TL');
+      expect(doc.getElementById('w2')!.textContent).toBe('1000.00 TL');
+      expect(doc.getElementById('w3')!.textContent).toBe('1000.00 TL');
+      expect(doc.getElementById('w4')!.textContent).toBe('Costs $100 now');
+      expect(doc.getElementById('m')!.getAttribute('title')).toBe('$0.03 (1$ = 10.00 TL)');
+    });
+
+    test('showOriginalUsd: static selector match avoids getComputedStyle reflows', () => {
+      doc.body.innerHTML = '<div class="discount_original_price" id="o">$20.00</div><span id="f">$10.00</span>' +
+        '<p id="long">' + 'x'.repeat(400) + ' $7.00</p>';
+      let calls = 0;
+      win.getComputedStyle = (() => { calls++; return {}; }) as unknown as typeof win.getComputedStyle;
+      start({ showOriginalUsd: true });
+      expect(doc.getElementById('o')!.textContent).toBe('$20.00');
+      expect(doc.getElementById('f')!.textContent).toBe('345.00 TL');
+      expect(doc.getElementById('long')!.textContent).toContain('241.50 TL');
+      // `o` matches the static selector (0 calls); `f` probes itself (<=2 per depth, no body-sized walk);
+      // the oversized paragraph is never probed.
+      expect(calls).toBeLessThanOrEqual(6);
+    });
+  });
 });
